@@ -27,6 +27,5 @@ python3 Scripts/bootstrap.py
 export RUSTUP_TOOLCHAIN=1.95.0
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim
-bash .build/devicehub/Scripts/build-protocol-xcframework.sh
 bash "$root/OnDevice/Loopback/build.sh"
 xcodegen generate --spec MuseDiveLocal.yml

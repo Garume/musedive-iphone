@@ -1,0 +1,14 @@
+// Link both C interfaces from the same archive, including DeviceHub's ABI checks.
+#define main devicehub_smoke_main
+#include "../../.build/cell-use/.build/devicehub/Rust/DeviceHubFFI/tests/ffi_smoke.c"
+#undef main
+#include "../Loopback/include/MuseLoopback.h"
+
+int main(void) {
+    if (devicehub_smoke_main() != 0) return 1;
+    if (md_loopback_start(NULL, NULL, 52677) != NULL) return 2;
+    if (md_loopback_running(NULL) != 0 || md_loopback_resume(NULL) != 0) return 3;
+    md_loopback_pause(NULL);
+    md_loopback_stop(NULL);
+    return 0;
+}

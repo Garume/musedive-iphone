@@ -112,13 +112,15 @@ ChatGPT の戻り先・アカウント照合・利用許可・モデル一覧・
 
 `bash OnDevice/test.sh` で Swift の構文、cell-use の入力処理、DeviceHubCore の座標とキー変換、模擬端末でのコマンドを確認します。`bash OnDevice/build.sh check` では Xcode 27 を使い、署名なしで実機向けビルドを確認します。
 
-`cargo +1.95.0 test --locked --manifest-path OnDevice/Loopback/Cargo.toml` では、実際の UDP ソケットと WireGuard 暗号処理による通信、パケットの折り返し、再送攻撃の拒否、停止後の受信口の解放、同じ接続情報での再開を確認します。iOS の WireGuard アプリとの接続、設定ファイルの共有、バックグラウンドでの通信は実機での確認が必要です。
+`bash OnDevice/test.sh` で依存ソースを準備した後、`cargo +1.95.0 test --locked --manifest-path OnDevice/Native/Cargo.toml -p musedive-loopback` では、実際の UDP ソケットと WireGuard 暗号処理による通信、パケットの折り返し、再送攻撃の拒否、停止後の受信口の解放、同じ接続情報での再開を確認します。iOS の WireGuard アプリとの接続、設定ファイルの共有、バックグラウンドでの通信は実機での確認が必要です。
 
 実機では USB を外した状態で、ホームへの遷移、設定画面のラベルタップ、スクロール、空のメモへの英語・日本語入力、操作の途中での停止を順に確認してください。停止後は新たな入力が届かず、再接続しても未実行の操作が再開されないことを確認します。
 
 cell-use は Apache-2.0 で配布されています。固定した版に connection.patch を適用し、外部 VPN の選択と接続ごとの入力処理を追加します。ライセンスと依存関係の表記は cell-use のプロジェクト定義から引き継ぎます。
 
 WireGuard の暗号処理には BSD-3-Clause の [Cloudflare boringtun 0.7.1](https://github.com/cloudflare/boringtun/tree/051c9d47dc9c5cb36e461b7d36dcd673820dc98b) を使い、通信を折り返す部分をこの fork に実装しています。鍵は初回に端末で生成してキーチェーンに保存します。受信は `127.0.0.1:52677`、経路は `10.7.1.1` と `10.7.0.1` の間だけに限定しています。インターネット全体の通信や DNS 設定は変更しません。ビルド時に依存ライセンスを収集し、アプリの `Loopback-Licenses` に同梱します。
+
+`OnDevice/Native` は DeviceHub と WireGuard を一つの静的ライブラリにまとめます。Rust の実行基盤と C のモジュール定義が衝突するのを避け、DeviceHub の例外処理を保ちます。実際のアプリに使う依存バージョンは `OnDevice/Native/Cargo.lock` に固定しています。ビルドでは両方の C インターフェースと、実機・シミュレーター向けのライブラリを検証します。
 
 ## ChatGPT 接続の仕様
 

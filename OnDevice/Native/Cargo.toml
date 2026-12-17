@@ -1,0 +1,20 @@
+[package]
+name = "musedive-native"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+device-hub-engine = { package = "device-hub-ffi", path = "../../.build/cell-use/.build/devicehub/Rust/DeviceHubFFI" }
+musedive-loopback = { path = "../Loopback" }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+panic = "unwind"
+strip = "debuginfo"

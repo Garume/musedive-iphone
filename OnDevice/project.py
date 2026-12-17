@@ -25,10 +25,6 @@ spec = spec[:start] + """      - path: ../../OnDevice/App
         buildPhase: resources
         type: folder
 """ + spec[end:]
-spec = spec.replace("      - target: DeviceHubLive\n        embed: false", """      - framework: ../loopback/MuseLoopback.xcframework
-        embed: false
-      - target: DeviceHubLive
-        embed: false""")
 spec = spec.replace("INFOPLIST_FILE: Config/Info.plist", """INFOPLIST_FILE: LocalInfo.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) CELL_USE"

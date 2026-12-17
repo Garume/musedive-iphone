@@ -1,4 +1,4 @@
-"""Bundle the exact Cargo.lock dependencies' license/notice files with the app."""
+"""Bundle WireGuard's resolved licenses. DeviceHub carries its own notices."""
 import json
 import shutil
 import subprocess
@@ -7,14 +7,22 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 metadata = json.loads(subprocess.check_output([
     "cargo", "metadata", "--locked", "--format-version", "1",
-    "--manifest-path", str(root / "OnDevice/Loopback/Cargo.toml")
+    "--manifest-path", str(root / "OnDevice/Native/Cargo.toml")
 ], text=True))
 destination = root / ".build/loopback/Loopback-Licenses"
 destination.mkdir(parents=True, exist_ok=True)
-index = ["MuseDive's local WireGuard peer uses the packages pinned in OnDevice/Loopback/Cargo.lock.",
+index = ["WireGuard dependencies resolved from OnDevice/Native/Cargo.lock. DeviceHub notices are bundled separately.",
          "Source: https://github.com/Garume/musedive-iphone/tree/main/OnDevice/Loopback", ""]
+nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
+pending = [next(p["id"] for p in metadata["packages"] if p["name"] == "musedive-loopback")]
+included = set()
+while pending:
+    item = pending.pop()
+    if item not in included:
+        included.add(item)
+        pending.extend(nodes[item]["dependencies"])
 for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
-    if package["source"] is None:
+    if package["source"] is None or package["id"] not in included:
         continue
     folder = Path(package["manifest_path"]).parent
     files = [p for p in folder.iterdir() if p.name.upper().startswith(("LICENSE", "LICENCE", "COPYRIGHT", "NOTICE", "COPYING"))]

@@ -5,6 +5,7 @@ DerivedData/
 *.xcresult
 .build/
 OnDevice/Loopback/target/
+OnDevice/Native/target/
 __pycache__/
 Automation/*.xcodeproj
 Config/local.env
