@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import CellUse
 
 /// Platform boundary. A command is bound to one grant, transport generation and image size.
