@@ -6,7 +6,7 @@ struct MuseDiveLocal: App {
     @StateObject private var session = LocalSession()
     var body: some Scene {
         WindowGroup {
-            LocalView(session: session, muse: session.muse)
+            LocalView(session: session, muse: session.muse, chatGPT: session.chatGPT)
         }
     }
 }
@@ -14,6 +14,7 @@ struct MuseDiveLocal: App {
 private struct LocalView: View {
     @ObservedObject var session: LocalSession
     @ObservedObject var muse: MuseBridge
+    @ObservedObject var chatGPT: ChatGPTAuth
     @State private var confirming = false
     @Environment(\.scenePhase) private var phase
     var body: some View {
@@ -35,15 +36,19 @@ private struct LocalView: View {
                 Section("1　AI を選択") {
                     Picker("AI", selection: Binding(get: { session.provider }, set: { session.select($0) })) {
                         ForEach(Provider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented).disabled(session.busy || session.listening)
+                    }.pickerStyle(.segmented).disabled(session.busy || session.listening || chatGPT.working)
                     if session.provider != .muse {
                         if !session.busy {
-                            TextField("モデル名", text: $session.model)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            SecureField("\(session.provider.recipient) API キー", text: $session.apiKey)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
-                            Text("キーはメモリ内だけで保持し、AI の切り替え時に消去します。API 利用料がかかります。")
-                                .font(.footnote).foregroundStyle(.secondary)
+                            if session.provider == .openAI {
+                                chatGPTControls
+                            } else {
+                                TextField("モデル名", text: $session.model)
+                                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                SecureField("Anthropic API キー", text: $session.apiKey)
+                                    .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
+                                Text("Claude は API キーを使います。キーはメモリ内だけで保持し、AI の切り替え時に消去します。API 利用料がかかります。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
                             TextField("例　この画面の英語を日本語に訳して", text: $session.goal, axis: .vertical)
                                 .lineLimit(2...5)
                         }
@@ -79,10 +84,38 @@ private struct LocalView: View {
             }
             .confirmationDialog("最長2分間、\(session.provider.recipient) に画面を送信して操作を許可しますか？",
                                 isPresented: $confirming, titleVisibility: .visible) {
-                Button("操作を許可") { session.start() }
+                Button("操作を許可") { Task { await session.start() } }
                 Button("キャンセル", role: .cancel) {}
             }
         }
+    }
+
+    @ViewBuilder private var chatGPTControls: some View {
+        if !chatGPT.profiles.isEmpty {
+            Picker("ChatGPT アカウント", selection: Binding(get: { chatGPT.selected }, set: { chatGPT.select($0) })) {
+                ForEach(chatGPT.profiles) { Text($0.label).tag($0.id) }
+            }.disabled(chatGPT.working)
+        }
+        if chatGPT.account?.tokens == nil {
+            Button("ChatGPT で続ける") { Task { await chatGPT.signIn() } }.disabled(chatGPT.working)
+        } else {
+            Label("ChatGPT の契約枠で利用", systemImage: "checkmark.circle")
+            if !chatGPT.models.isEmpty {
+                Picker("モデル", selection: $chatGPT.model) {
+                    ForEach(chatGPT.models) { Text($0.name).tag($0.id) }
+                }.disabled(chatGPT.working)
+            }
+            Button("モデル一覧を更新") { Task { await chatGPT.refreshModels() } }.disabled(chatGPT.working)
+            Button("ログアウト", role: .destructive) { Task { await chatGPT.signOut() } }.disabled(chatGPT.working)
+        }
+        if !chatGPT.profiles.isEmpty {
+            Button("別のアカウント・ワークスペースを追加") { Task { await chatGPT.signIn(add: true) } }.disabled(chatGPT.working)
+        }
+        if chatGPT.working { ProgressView("ChatGPT に接続中") }
+        if !chatGPT.message.isEmpty { Text(chatGPT.message).font(.footnote) }
+        Text("API キーは不要です。ChatGPT 側で許可した利用枠を消費します。ログイン情報はこの端末のキーチェーンに保存します。")
+            .font(.footnote).foregroundStyle(.secondary)
+        Link("ChatGPT で使用量と接続を確認", destination: URL(string: "https://chatgpt.com/#settings")!)
     }
 
     @ViewBuilder private var museControls: some View {

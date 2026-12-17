@@ -13,6 +13,7 @@ final class LocalSession: ObservableObject, LocalHost {
     let muse = MuseBridge()
     let recorder = VoiceRecorder()
     let window = ControlWindow()
+    let chatGPT = ChatGPTAuth()
     private lazy var controller = LocalController(self)
     private var connection: CellUseConnection?
     private var frame: RemoteDisplayFrame?
@@ -21,6 +22,8 @@ final class LocalSession: ObservableObject, LocalHost {
     private var voice: Task<Void, Never>?
     private var watch: AnyCancellable?
     private var directTask: Task<Void, Never>?
+    private var preparing: UUID?
+    private var runKey = ""
     @Published private(set) var provider: Provider = .openAI
     @Published var model = Provider.openAI.preset
     @Published var apiKey = ""
@@ -30,9 +33,10 @@ final class LocalSession: ObservableObject, LocalHost {
     var canStart: Bool {
         guard state.isReady, !busy, !listening else { return false }
         if provider == .muse { return muse.connected }
-        return !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let authorized = provider == .openAI ? chatGPT.ready :
+            (!model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+             !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        return authorized && !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func select(_ next: Provider) {
@@ -102,9 +106,23 @@ final class LocalSession: ObservableObject, LocalHost {
 
     func clearNote() { recording = []; hasNote = false }
 
-    func start() {
+    func start() async {
         guard canStart, frame != nil else { return }
         busy = true
+        let preparation = UUID()
+        preparing = preparation
+        if provider == .openAI {
+            message = "ChatGPT のログインを確認しています"
+            do {
+                let key = try await chatGPT.accessToken()
+                guard preparing == preparation else { return }
+                runKey = key
+            } catch {
+                if preparing == preparation { stop((error as? LocalFailure)?.message ?? "ChatGPT にログインしてください。") }
+                return
+            }
+        }
+        guard preparing == preparation, state.isReady else { stop(); return }
         message = "操作時間を確保しています"
         window.begin(tick: { [weak self] seconds in
             guard let self else { return }
@@ -139,8 +157,9 @@ final class LocalSession: ObservableObject, LocalHost {
     }
 
     private func startDirect(_ id: UUID) {
-        let client = DirectClient(provider: provider, model: model.trimmingCharacters(in: .whitespacesAndNewlines),
-                                  key: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        let client = DirectClient(provider: provider,
+            model: provider == .openAI ? chatGPT.model : model.trimmingCharacters(in: .whitespacesAndNewlines),
+            key: provider == .openAI ? runKey : apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
         let taskGoal = goal
         message = "操作したいアプリに切り替えてください。切り替えてから2秒後に始めます。"
         directTask = Task { [weak self] in
@@ -203,6 +222,8 @@ final class LocalSession: ObservableObject, LocalHost {
     }
 
     private func endGrant(_ reason: String) {
+        preparing = nil
+        runKey = ""
         grant = nil
         directTask?.cancel()
         directTask = nil

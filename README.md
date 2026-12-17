@@ -1,6 +1,6 @@
 # MuseDive for iPhone
 
-**[MuseDive Local · ESP32不要のセットアップ](OnDevice/README.ja.md)** — This fork adds an experimental iOS 27 target using cell-use and LocalDevVPN. Choose GPT or Claude with your own API key, or connect Muse. The original board-based version is documented below.
+**For the ESP32-free fork, see [MuseDive Local setup](OnDevice/README.ja.md).** Local supports GPT through Sign in with ChatGPT plan usage, Claude through an API key, and Muse. It requires iOS 27+, signing, a compatible local tunnel, and prepared developer services. End-to-end iPhone testing is still required. The original ESP32 version is described below.
 
 **Tell Muse what you want to do. Watch it open apps, tap, swipe and type on your iPhone.**
 

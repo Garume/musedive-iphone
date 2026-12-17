@@ -7,7 +7,7 @@ enum Provider: String, CaseIterable {
     case openAI = "GPT", anthropic = "Claude", muse = "Muse"
     var preset: String {
         switch self {
-        case .openAI: "gpt-5.4-mini"
+        case .openAI: "" // Loaded from the signed-in ChatGPT account.
         case .anthropic: "claude-sonnet-4-6"
         case .muse: ""
         }
@@ -57,7 +57,7 @@ struct DirectClient {
                 ["type":"input_text", "text": text],
                 ["type":"input_image", "image_url":"data:image/jpeg;base64," + image]
             ]
-            body = ["model":model, "instructions":Self.rules, "store":false, "max_output_tokens":1024,
+            body = ["model":model, "instructions":Self.rules, "store":false, "stream":true,
                     "input":[["role":"user", "content":parts] as JSON]]
         case .anthropic:
             req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
@@ -106,16 +106,48 @@ struct DirectClient {
         config.timeoutIntervalForResource = 35
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
+        if provider == .openAI {
+            var parser = ChatGPTStream()
+            #if canImport(FoundationNetworking)
+            let (data, response) = try await session.data(for: req)
+            try validate(response)
+            for line in String(decoding: data, as: UTF8.self).components(separatedBy: "\n") {
+                if let completed = try parser.line(line) { return try decision(completed) }
+            }
+            #else
+            let (bytes, response) = try await session.bytes(for: req)
+            try validate(response)
+            // AsyncBytes.lines omits empty lines. Preserve SSE event boundaries explicitly.
+            var line = Data()
+            for try await byte in bytes {
+                try Task.checkCancellation()
+                if byte == 10 {
+                    guard let text = String(data: line, encoding: .utf8) else { throw LocalFailure("ChatGPT の応答を読み取れませんでした。") }
+                    line.removeAll(keepingCapacity: true)
+                    if let completed = try parser.line(text) { return try decision(completed) }
+                } else {
+                    line.append(byte)
+                    guard line.count <= 1_000_000 else { throw LocalFailure("ChatGPT の応答が大きすぎます。") }
+                }
+            }
+            #endif
+            throw LocalFailure("ChatGPT の応答が途中で切れたため停止しました。")
+        }
         let (data, response) = try await session.data(for: req)
+        try validate(response)
+        return try decision(data)
+    }
+
+    private func validate(_ response: URLResponse) throws {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
-            throw LocalFailure("\(provider.recipient) が依頼を受け付けませんでした（HTTP \(status)）。キー、モデル、利用枠を確認してください。")
+            let hint = provider == .openAI ? "ChatGPT のログイン、モデル、利用枠を確認してください。" : "API キー、モデル、利用枠を確認してください。"
+            throw LocalFailure("\(provider.recipient) が依頼を受け付けませんでした（HTTP \(status)）。\(hint)")
         }
-        return try decision(data)
     }
 }
 
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)

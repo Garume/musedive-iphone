@@ -123,6 +123,7 @@ import DeviceHubCore
         let result = try? await DirectAgent.run(goal:"demo", size:host.size, capture:{ image },
             decide:{ _,_,_ in .home }, unchanged:{ _ in false }, invoke:{ _,_ in calls += 1; return ["ok":true] })
         check(result == nil && calls == 1, "reject a stale screenshot")
-        print("Passed \(count) assertions with cell-use and simulated transport")
+        count += try ChatGPTTests.run()
+        print("Passed \(count) assertions with cell-use, ChatGPT auth and simulated transport")
     }
 }

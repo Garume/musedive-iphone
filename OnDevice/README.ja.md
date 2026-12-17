@@ -2,15 +2,26 @@
 
 この fork では、元の ESP32 版に加えて、iPhone 内で画面を取得し、タッチとキー入力を送る実験版を用意しています。Muse との通信、ペアリング情報の保管、音声メモ、操作プランの読み取りには MuseDive の実装を使います。入力と画面取得には [cell-use](https://github.com/Raynan00/cell-use/tree/61871a1df2ffe9850c13b599318b6c4e4292daee) を使います。実機での動作は検証中です。
 
-**GPT・Claude では Muse の登録を省けます。** 使う会社の API キーをアプリに入力します。API の利用料が発生する場合があります。Muse を選んだ場合だけ、Mac を使う従来の初回登録が必要です。
+**GPT・Claude では Muse の登録を省けます。** GPT は ChatGPT の契約枠で使うため API キーは不要です。Claude は Anthropic の API キーを入力し、API の利用料が発生する場合があります。Muse を選んだ場合だけ、Mac を使う従来の初回登録が必要です。
 
-## 1　iPhone から導入する場合（実験中）
+## 1　iPhone から導入する場合（実機での一連の動作は未検証）
 
-1. iOS 27 以降の iPhone で GitHub にログインし、[MuseDive Local のビルド一覧](https://github.com/Garume/musedive-iphone/actions/workflows/musedive-local.yml)から成功した最新の実行を開きます。Artifacts の MuseDiveLocal-unsigned をダウンロードし、「ファイル」で ZIP を展開します。
-2. MuseDiveLocal-unsigned.ipa は **未署名** です。開くだけではインストールできません。端末上で手持ちの開発用署名を使える環境が必要です。iOS 27 で署名とインストールを行うツールには [Atelier](https://github.com/atelierstore/Atelier) などがあります。このアプリとの組み合わせは未検証です。第三者に秘密鍵やアカウント情報を渡さないでください。
-3. デベロッパモードと iOS の開発者向けサービスの準備が必要です。iOS 27 では [StikDebug](https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md) に端末上でのペアリング例があります。開発者向けイメージの準備は別の処理です。端末の状態や iOS の版によってはここで PC が必要です。MuseDive Local 自体にはイメージを準備する機能がありません。
+この Local 版は **iOS 27 以降** が対象です。iPhone だけでアプリを入れる方法はありますが、インストールと画面・入力サービスの準備は別です。まだ「新品の端末から PC なしですべて完了できる」とは確認できていません。
 
-すでに開発者向けサービスが使える端末なら、GPT・Claude は手順3の「この iPhone と接続する」に進みます。署名の更新や iOS 更新後の再準備が必要になることがあります。署名でアプリの識別子が変わり、バックグラウンド処理の登録名と合わないときは最長25秒の短時間モードになります。
+### 最初に接続用アプリを確認
+
+2026-12-17 時点で [LocalDevVPN の作者](https://github.com/jkcoxson/LocalDevVPN#download)は App Store からの削除を案内しています。以前入手した人は App Store の購入履歴から再ダウンロードできます。**この版の MuseDive Local の操作機能は LocalDevVPN が必要です。** 新規入手できない場合は、下のインストールだけを済ませても端末操作は始められません。ChatGPT へのログインとモデル取得は接続用アプリなしでも試せます。
+
+WireGuard は siboot のインストールには使えますが、MuseDive Local 側には WireGuard の受信処理をまだ実装していません。そのまま代わりには使えません。LocalDevVPN を自分で署名する場合は VPN 用権限が必要で、作者は有料 Apple Developer アカウントが必要と案内しています。
+
+### アプリを入れる
+
+1. **ファイルを取得する。** iPhone の Safari で GitHub にログインし、[ビルド一覧](https://github.com/Garume/musedive-iphone/actions/workflows/musedive-local.yml)から成功した最新の実行を開きます。Artifacts の **MuseDiveLocal-unsigned** を保存し、「ファイル」で ZIP を展開します。中の **MuseDiveLocal-unsigned.ipa** を使います。未署名なので、タップするだけでは入りません。
+2. **端末上のインストーラーを準備する。** すでに SideStore 等があれば、その IPA 追加機能を使います。何もない場合は iOS 27 向けの [siboot 公式手順](https://github.com/FrizzleM/siboot#how-to-use-it)で a-Shell / a-Shell mini と WireGuard を準備します。公式 README のインストール行を a-Shell で実行し、画面に従ってデベロッパモード・WireGuard の Loopback 設定・初回ペアリングを行います。Apple アカウントで自分のアプリに署名する方式です。認証情報はチャットへ送らず、入手元を確認したツール内で入力します。
+3. **IPA を選んでインストールする。** siboot の Install で「ファイル」から上の IPA を選びます。署名してインストールしたら、「設定 → 一般 → VPN とデバイス管理」で自分の開発者を信頼し、MuseDive Local を起動します。無料 Apple アカウントの場合、署名は7日ごとに更新が必要です。siboot の My apps から更新できます。siboot とこの IPA の組み合わせは実機未検証です。
+4. **画面・入力の準備をする。** LocalDevVPN を使える場合は下の「この iPhone と接続する」に進みます。開発者向けイメージの準備で停止する場合は、現状は Xcode 等での実機準備が別途必要です。MuseDive Local にそのイメージを準備する機能はまだありません。
+
+署名でアプリの識別子が変わり、バックグラウンド処理の登録名と合わないときは最長25秒の短時間モードになります。iOS の都合でさらに短く止まる場合もあります。
 
 ### Mac から自分でビルドする場合
 
@@ -47,7 +58,7 @@ bash OnDevice/build.sh stage
 
 ## 3　この iPhone と接続する
 
-1. [LocalDevVPN](https://apps.apple.com/app/id6755608044) を iPhone に入れ、Tunnel IP を `10.7.1.1/32`、Device IP を `10.7.0.1/32` に設定します。別の VPN と同時に使うと接続できないことがあります。
+1. 以前入手済みの LocalDevVPN を開き、Tunnel IP を `10.7.1.1/32`、Device IP を `10.7.0.1/32` に設定します。別の VPN と同時に使うと接続できないことがあります。
 2. Wi-Fi と LocalDevVPN をオンにします。USB を外し、ほかの端末操作ツールは終了します。画面は縦向き、ロック解除のままにします。
 3. MuseDive Local の「この iPhone に接続」を押し、ローカルネットワークの利用を許可します。「初回ペアリングを開始」を押します。
 4. 「設定 → プライバシーとセキュリティ → デベロッパモード」で MuseDive Local を選びます。アプリに戻ってコードを確認し、設定で入力します。成功すると次回から登録情報を再利用できます。
@@ -58,7 +69,7 @@ bash OnDevice/build.sh stage
 
 ### GPT または Claude
 
-1. GPT か Claude を選び、選んだ会社の API キーと依頼文を入力します。初期のモデルは gpt-5.4-mini と claude-sonnet-4-6 です。必要なら画像を読める対応モデル名に変更できます。キーはアプリのメモリ内に保持し、AI を切り替えると入力欄から消去します。GitHub や Muse へは送りません。
+1. **GPT は「ChatGPT で続ける」を押します。** OpenAI の公式ログイン画面で自分のアカウントにログインし、このアプリが ChatGPT の契約枠を使うことを許可します。アプリに戻ると使えるモデルを読み込みます。モデルを選び、依頼文を入力します。API キーの入力や別の API 課金設定はありません。追加クレジットの購入もアプリは自動では行いません。利用枠と利用の許可は ChatGPT 側の設定に従います。ログイン情報はこの端末のキーチェーンに保存します。次の起動時は「モデル一覧を更新」を押してください。別のアカウント・ワークスペースは追加ボタンで登録します。**Claude は API キーと画像を読めるモデル名を入力します。** 初期値は claude-sonnet-4-6 です。Claude のキーはメモリ内に保持し、AI を切り替えると消去します。
 2. 「この iPhone に接続」の後、「依頼を開始」を押して許可します。最初は「電卓に表示された数字を教えて」のように読むだけの依頼で試してください。すぐに対象アプリに切り替えます。MuseDive がバックグラウンドに移って約2秒後から、画面全体の画像、依頼文、直前までの操作の概要を OpenAI または Anthropic へ送ります。対象アプリを判別する機能はありません。通知などが写る可能性があります。
 3. 1回の依頼で最大10回、AI に次の操作を問い合わせます。終了すると接続を切り、結果をアプリ内に表示します。実行途中で MuseDive に戻ると停止します。通信済みのデータや実行済みの操作は取り消せません。
 
@@ -79,10 +90,16 @@ bash OnDevice/build.sh stage
 
 ## 検証
 
-GPT・Claude のリクエストと応答のテストには模擬データを使います。テストから有料 API は呼び出しません。
+ChatGPT の戻り先・アカウント照合・利用許可・モデル一覧・完了イベントまで待つ処理と、Claude の応答には模擬データを使います。Apple 環境では架空の署名済みデータで RSA 署名検証と改ざん拒否も確認します。テストから有料 API や実アカウントには接続しません。ログイン画面からの復帰、鍵の保存・更新、実際の契約枠での応答、端末操作を通した動作は実機確認が必要です。
 
 `bash OnDevice/test.sh` で Swift の構文、cell-use の入力処理、DeviceHubCore の座標とキー変換、模擬端末でのコマンドを確認します。`bash OnDevice/build.sh check` では Xcode 27 を使い、署名なしで実機向けビルドを確認します。
 
 実機では USB を外した状態で、ホームへの遷移、設定画面のラベルタップ、スクロール、空のメモへの英語・日本語入力、操作の途中での停止を順に確認してください。停止後は新たな入力が届かず、再接続しても未実行の操作が再開されないことを確認します。
 
 cell-use は Apache-2.0 で配布されています。固定した版に connection.patch を適用し、外部 VPN の選択と接続ごとの入力処理を追加します。ライセンスと依存関係の表記は cell-use のプロジェクト定義から引き継ぎます。
+
+## ChatGPT 接続の仕様
+
+[OpenAI の公開アプリ向けの公式ログイン手順](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)に合わせています。初回にクライアントを登録し、以降は同じ登録を再利用します。本人確認の署名・発行元・宛先・期限・使い捨て値を確認し、アカウントごとの登録と認証情報を保存します。更新は同時実行せず、更新結果が不明なときは再ログインを求めます。ログアウト時はサーバー側の解除を試み、確認できなければ画面にその旨を表示します。
+
+[モデルと応答の仕様](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)に従い、利用できるモデルをアカウントから取得します。公開 Responses エンドポイントへ `store: false`、`stream: true` で送り、`response.completed` を受け取った応答だけを操作に使います。途中の断片、利用上限、未完了や通信切断では操作しません。GPT の API キー方式へ自動切り替えは行いません。
