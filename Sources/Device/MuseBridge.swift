@@ -329,6 +329,14 @@ final class MuseBridge: ObservableObject {
     // MARK: - Registered gadget commands & guide
 
     static func registeredCommands() -> [String: Any] {
+        #if CELL_USE
+        return LocalTools.catalog(from: originalCommands())
+        #else
+        return originalCommands()
+        #endif
+    }
+
+    private static func originalCommands() -> [String: Any] {
         let result = " Waits for the screen to settle. Returns OCR texts, settled and, when known, screen_changed."
         return [
             "camera.capture": [
@@ -450,6 +458,9 @@ final class MuseBridge: ObservableObject {
     /// The name Muse lists this phone under.
     nonisolated static let displayName = "Adv Pilot iPhone"
 
+    #if CELL_USE
+    static let deviceGuide = LocalTools.guide
+    #else
     static let deviceGuide = """
     # Adv Pilot iPhone Controller
 
@@ -471,6 +482,7 @@ final class MuseBridge: ObservableObject {
     - Commands require the MuseDive app to be actively waiting (ScreenCaptureKit sharing on and the ESP32 board's HID connected). Call `device.health` if an action reports not ready.
     - Never assume a previous screen layout is still open; apps reopen wherever they were left.
     """
+    #endif
 }
 
 // MARK: - Active Noise WebSocket Session

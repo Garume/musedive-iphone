@@ -1,5 +1,7 @@
 # MuseDive for iPhone
 
+**ESP32 を使わない場合は [MuseDive Local の手順](OnDevice/README.ja.md) をご覧ください。** この fork では iOS 27 と cell-use を使う実験版を追加しています。以下は元の ESP32 版の説明です。
+
 [English](README.md) · [必要なもの](#必要なもの) · [クイックスタート](#クイックスタート) · [ファームウェア書き込み](https://notef-neighbor.github.io/musedive-iphone/)
 
 声で頼むと、MuseがiPhoneの画面を見てアプリを開き、タップや文字入力を行います。初期設定にはMac、操作時には対応ESP32が必要です。

@@ -1,0 +1,82 @@
+diff --git a/Runtime/Sources/CellUseRuntime/CellUseConnection.swift b/Runtime/Sources/CellUseRuntime/CellUseConnection.swift
+index c4e7887..558077c 100644
+--- a/Runtime/Sources/CellUseRuntime/CellUseConnection.swift
++++ b/Runtime/Sources/CellUseRuntime/CellUseConnection.swift
+@@ -1,4 +1,5 @@
+ #if os(iOS)
++// Modified by MuseDive to support an external LocalDevVPN and guarded commands.
+ import CellUse
+ import CellUseTunnel
+ import DeviceHubClient
+@@ -45,7 +46,7 @@ import UIKit
+     /// Supply NativeSessionClient.deviceHubLive(probeScreenshots: true) from the
+     /// app's DeviceHubLive target. All remaining connection composition lives here.
+     public init(configuration: Configuration, nativeSessions: NativeSessionClient,
+-                diagnostics: DiagnosticRecorder? = nil) throws {
++                diagnostics: DiagnosticRecorder? = nil, externalVPN: Bool = false) throws {
+         guard !configuration.appName.isEmpty, !configuration.pairingService.isEmpty,
+               !configuration.providerBundleIdentifier.isEmpty else { throw PhoneSetupIssue.failed }
+         let route = try ConnectionRoute(mode: .localVPN, peer: configuration.tunnel.deviceAddress)
+@@ -58,7 +59,7 @@ import UIKit
+         let client = DeviceHubClient.live(nativeSessions: native, configuration: transport,
+             diagnostics: recorder, pairingPersistence: persistence)
+         driver = NativeConnectionDriver(client: client,
+-            tunnel: CellUseTunnelController(providerBundleIdentifier: configuration.providerBundleIdentifier),
++            tunnel: externalVPN ? nil : CellUseTunnelController(providerBundleIdentifier: configuration.providerBundleIdentifier),
+             configuration: configuration.tunnel, displayName: configuration.appName)
+         setup = PhoneConnectionSetup(driver: driver)
+     }
+@@ -67,6 +68,14 @@ import UIKit
+     public func pair() { setup.pair() }
+     public func disconnect() async { await setup.disconnect() }
+
++    /// Muse chooses one action per invocation. Never retarget a pending action to a new session.
++    public func send(_ command: DeviceCommand, generation: UUID) async throws {
++        guard let session = driver.session, session.id.rawValue == generation,
++              driver.runtime?.active != true,
++              command == .releaseAllInput || state.isReady else { throw PhoneSetupIssue.inputUnavailable }
++        try await session.command(command)
++    }
++
+     /// Creates a runtime fed by this connection's existing frame/event consumers.
+     /// Start it only after the host has obtained the required execution window.
+     public func makeRuntime(agent: any PhoneAgent,
+@@ -85,7 +94,7 @@ import UIKit
+     private(set) var session: DeviceSession?
+     var runtime: CellUseRuntime?
+     private let client: DeviceHubClient
+-    private let tunnel: CellUseTunnelController
++    private let tunnel: CellUseTunnelController?
+     private let configuration: TunnelConfiguration
+     private let displayName: String
+     private var discovery: Task<Void, Never>?
+@@ -95,14 +104,18 @@ import UIKit
+     private var token = UUID()
+     private var inputReady = false
+
+-    init(client: DeviceHubClient, tunnel: CellUseTunnelController,
++    init(client: DeviceHubClient, tunnel: CellUseTunnelController?,
+          configuration: TunnelConfiguration, displayName: String) {
+         self.client = client; self.tunnel = tunnel
+         self.configuration = configuration; self.displayName = displayName
+     }
+
+     func startTunnel() async throws {
+-        do { try await tunnel.connect(configuration: configuration, displayName: displayName) }
++        if tunnel == nil {
++            let route = try ConnectionRoute(mode: .localVPN, peer: configuration.deviceAddress)
++            guard VPNRouteCheck.status(for: route) == .tunnel else { throw PhoneSetupIssue.tunnel }
++        }
++        do { try await tunnel?.connect(configuration: configuration, displayName: displayName) }
+         catch is CancellationError { throw CancellationError() }
+         catch { throw PhoneSetupIssue.tunnel }
+         let generation = token
+@@ -200,7 +213,7 @@ import UIKit
+         available = []; inputReady = false
+         let old = session; session = nil
+         if let old { await old.disconnect() }
+-        tunnel.disconnect()
++        tunnel?.disconnect()
+     }
+
+     static func issue(_ error: Error) -> PhoneSetupIssue {

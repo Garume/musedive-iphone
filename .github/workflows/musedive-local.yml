@@ -1,0 +1,31 @@
+name: MuseDive Local
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'OnDevice/**'
+      - 'Sources/Device/MuseBridge*.swift'
+      - '.github/workflows/musedive-local.yml'
+permissions:
+  contents: read
+jobs:
+  device:
+    if: github.repository == 'Garume/musedive-iphone'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare build tools
+        run: |
+          brew install xcodegen ripgrep
+          if ! command -v rustup >/dev/null; then
+            brew install rustup
+            echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          xcodebuild -version
+      - run: bash OnDevice/test.sh
+      - run: bash OnDevice/build.sh check

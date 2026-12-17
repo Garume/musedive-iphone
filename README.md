@@ -1,5 +1,7 @@
 # MuseDive for iPhone
 
+**[MuseDive Local · ESP32不要のセットアップ](OnDevice/README.ja.md)** — This fork adds an experimental iOS 27 target using cell-use and LocalDevVPN. The original board-based version is documented below.
+
 **Tell Muse what you want to do. Watch it open apps, tap, swipe and type on your iPhone.**
 
 [Get started](#get-started) · [Troubleshooting](#troubleshooting) · [Flash an ESP32](https://notef-neighbor.github.io/musedive-iphone/) · [日本語ガイド](README.ja.md) · [Agent tools](docs/API-REFERENCE.md)
