@@ -15,6 +15,7 @@ private struct LocalView: View {
     @ObservedObject var session: LocalSession
     @ObservedObject var muse: MuseBridge
     @State private var confirming = false
+    @Environment(\.scenePhase) private var phase
     var body: some View {
         NavigationStack {
             List {
@@ -31,28 +32,29 @@ private struct LocalView: View {
                 if !session.message.isEmpty {
                     Section { Text(session.message).textSelection(.disabled) }
                 }
-                Section("1　Muse") {
-                    Text(muse.status)
-                    if muse.paired {
-                        if !muse.connected { Button("Muse に接続") { muse.connect() } }
-                    } else {
-                        Text("初回は Mac から Muse のペアリング情報を転送し、アプリを再起動してください。")
-                    }
-                    if !session.hasNote {
-                        if session.listening {
-                            Button("録音を終える") { session.recorder.stop() }
-                        } else {
-                            Button("依頼を録音する（任意）") { Task { await session.record() } }
-                                .disabled(session.state != .idle || session.busy)
+                Section("1　AI を選択") {
+                    Picker("AI", selection: Binding(get: { session.provider }, set: { session.select($0) })) {
+                        ForEach(Provider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented).disabled(session.busy || session.listening)
+                    if session.provider != .muse {
+                        if !session.busy {
+                            TextField("モデル名", text: $session.model)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            SecureField("\(session.provider.recipient) API キー", text: $session.apiKey)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
+                            Text("キーはメモリ内だけで保持し、AI の切り替え時に消去します。API 利用料がかかります。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            TextField("例　この画面の英語を日本語に訳して", text: $session.goal, axis: .vertical)
+                                .lineLimit(2...5)
                         }
                     } else {
-                        Button("録音を破棄", role: .destructive) { session.clearNote() }.disabled(session.busy)
+                        museControls
                     }
                 }
                 Section("2　この iPhone") {
                     connection
                     if !session.busy {
-                        Text("Wi-Fi と LocalDevVPN をオンにし、縦向きでロックを解除してください。録音は端末に接続する前に行います。")
+                        Text("Wi-Fi と LocalDevVPN をオンにし、縦向きでロックを解除してください。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -62,17 +64,43 @@ private struct LocalView: View {
                     if session.clipboard {
                         Text("コピー済みの内容を上書きします。貼り付けに失敗する場合があります。").font(.footnote)
                     }
-                    Button(session.hasNote ? "録音を送って操作を開始" : "Muse の指示を待つ") { confirming = true }
-                        .disabled(!session.state.isReady || !muse.connected || session.busy || session.listening)
-                    Text("許可中は他のアプリでも画面の画像と文字が Muse に送られ、タップや入力ができます。送信や購入も実行され得ます。").font(.footnote)
+                    Button(session.provider == .muse ? (session.hasNote ? "録音を送って操作を開始" : "Muse の指示を待つ") : "依頼を開始") { confirming = true }
+                        .disabled(!session.canStart)
+                    if session.provider != .muse {
+                        Text("許可後に操作対象のアプリを開いてください。切り替え後は最大10回、依頼文と画面画像を選択先に送ります。ここに戻ると停止します。").font(.footnote)
+                    }
+                    Text("画面に映る通知や個人情報も送られます。誤操作で送信や購入が起こり得ます。").font(.footnote)
                 }
             }
             .navigationTitle("MuseDive Local")
-            .confirmationDialog("最長2分間、Muse に画面の読み取りと操作を許可しますか？",
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: phase) { _, next in
+                if next == .active && session.driving { session.stop() }
+            }
+            .confirmationDialog("最長2分間、\(session.provider.recipient) に画面を送信して操作を許可しますか？",
                                 isPresented: $confirming, titleVisibility: .visible) {
                 Button("操作を許可") { session.start() }
                 Button("キャンセル", role: .cancel) {}
             }
+        }
+    }
+
+    @ViewBuilder private var museControls: some View {
+        Text(muse.status)
+        if muse.paired {
+            if !muse.connected { Button("Muse に接続") { muse.connect() } }
+        } else {
+            Text("初回は Mac から Muse のペアリング情報を転送し、アプリを再起動してください。")
+        }
+        if !session.hasNote {
+            if session.listening {
+                Button("録音を終える") { session.recorder.stop() }
+            } else {
+                Button("依頼を録音する（任意）") { Task { await session.record() } }
+                    .disabled(session.state != .idle || session.busy)
+            }
+        } else {
+            Button("録音を破棄", role: .destructive) { session.clearNote() }.disabled(session.busy)
         }
     }
 

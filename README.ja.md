@@ -1,6 +1,6 @@
 # MuseDive for iPhone
 
-**ESP32 を使わない場合は [MuseDive Local の手順](OnDevice/README.ja.md) をご覧ください。** この fork では iOS 27 と cell-use を使う実験版を追加しています。以下は元の ESP32 版の説明です。
+**ESP32 を使わない場合は [MuseDive Local の手順](OnDevice/README.ja.md) をご覧ください。** この fork の実験版は iOS 27 と cell-use を使います。GPT・Claude は Muse の登録なしで選べます。Muse も引き続き使えます。以下は元の ESP32 版の説明です。
 
 [English](README.md) · [必要なもの](#必要なもの) · [クイックスタート](#クイックスタート) · [ファームウェア書き込み](https://notef-neighbor.github.io/musedive-iphone/)
 

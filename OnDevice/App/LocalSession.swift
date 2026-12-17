@@ -20,6 +20,32 @@ final class LocalSession: ObservableObject, LocalHost {
     private var recording: [Int16] = []
     private var voice: Task<Void, Never>?
     private var watch: AnyCancellable?
+    private var directTask: Task<Void, Never>?
+    @Published private(set) var provider: Provider = .openAI
+    @Published var model = Provider.openAI.preset
+    @Published var apiKey = ""
+    @Published var goal = ""
+    @Published var driving = false
+
+    var canStart: Bool {
+        guard state.isReady, !busy, !listening else { return false }
+        if provider == .muse { return muse.connected }
+        return !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func select(_ next: Provider) {
+        guard !busy, !listening, next != provider else { return }
+        muse.disconnect()
+        clearNote()
+        apiKey = ""
+        goal = ""
+        message = ""
+        provider = next
+        model = next.preset
+    }
+
     @Published var state: PhoneConnectionState = .idle
     @Published var clipboard = false
     @Published var listening = false
@@ -46,11 +72,11 @@ final class LocalSession: ObservableObject, LocalHost {
             }
         } catch { message = "cell-use を初期化できませんでした。ビルドを確認してください。" }
         muse.onInvoke = { [weak self] command, params in
-            guard let self else { return ["ok": false, "error": "Session ended"] }
+            guard let self, self.provider == .muse else { return ["ok": false, "error": "Muse inactive"] }
             return await self.controller.invoke(command, params)
         }
         watch = muse.$connected.removeDuplicates().dropFirst().sink { [weak self] connected in
-            if !connected, let self, self.busy { self.endGrant("Muse の接続が切れたため停止しました") }
+            if !connected, let self, self.provider == .muse, self.busy { self.endGrant("Muse の接続が切れたため停止しました") }
         }
     }
 
@@ -77,16 +103,20 @@ final class LocalSession: ObservableObject, LocalHost {
     func clearNote() { recording = []; hasNote = false }
 
     func start() {
-        guard !busy, state.isReady, muse.connected, frame != nil else { return }
+        guard canStart, frame != nil else { return }
         busy = true
         message = "操作時間を確保しています"
         window.begin(tick: { [weak self] seconds in
             guard let self else { return }
             self.remaining = seconds
             guard self.grant == nil else { return }
-            guard self.state.isReady, self.muse.connected else { self.stop(); return }
+            guard self.state.isReady, self.provider != .muse || self.muse.connected else { self.stop(); return }
             let id = UUID()
             self.grant = id
+            if self.provider != .muse {
+                self.startDirect(id)
+                return
+            }
             self.message = "Muse からの操作を受け付けています"
             guard self.hasNote else { return }
             let note = self.recording
@@ -108,8 +138,75 @@ final class LocalSession: ObservableObject, LocalHost {
         }, ended: { [weak self] reason in self?.stop(reason) })
     }
 
+    private func startDirect(_ id: UUID) {
+        let client = DirectClient(provider: provider, model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  key: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        let taskGoal = goal
+        message = "操作したいアプリに切り替えてください。切り替えてから2秒後に始めます。"
+        directTask = Task { [weak self] in
+            guard let self, self.grant == id else { return }
+            do {
+                // Keep the configuration screen, task switcher and API key out of provider images.
+                while UIApplication.shared.applicationState != .background {
+                    try await Task.sleep(for: .milliseconds(150))
+                }
+                guard self.grant == id else { return }
+                self.driving = true
+                try await Task.sleep(for: .seconds(2))
+                guard self.grant == id, let token = self.context else { throw LocalFailure("接続を確認してください") }
+                let first = Date()
+                var firstFrame = true
+                @MainActor func capture() async throws -> Data {
+                    guard self.context == token else { throw LocalFailure("操作を停止しました") }
+                    let (_, jpeg) = try await self.read(after: firstFrame ? first : nil, image: true, ocr: false, for: token)
+                    firstFrame = false
+                    guard self.context == token, let jpeg else { throw LocalFailure("画面を取得できませんでした") }
+                    return jpeg
+                }
+                let result = try await DirectAgent.run(goal: taskGoal, size: self.size, capture: capture,
+                    decide: { goal, steps, jpeg in
+                        guard self.context == token else { throw CancellationError() }
+                        return try await client.next(goal: goal, history: steps, jpeg: jpeg)
+                    }, unchanged: { image in
+                        let current = try await capture()
+                        return Self.similar(image, current)
+                    }, invoke: { command, params in
+                        guard self.context == token else { return ["ok":false] }
+                        return await self.controller.invoke(command, params)
+                    })
+                if self.grant == id { self.stop(result) }
+            } catch {
+                if self.grant == id {
+                    self.stop((error as? LocalFailure)?.message ?? "AI との通信または応答の確認に失敗しました")
+                }
+            }
+        }
+    }
+
+    /// A coarse change detector, not a guarantee that a specific target stayed put.
+    private static func similar(_ a: Data, _ b: Data) -> Bool {
+        if a == b { return true }
+        func sample(_ data: Data) -> [UInt8]? {
+            guard let cg = UIImage(data: data)?.cgImage else { return nil }
+            var pixels = [UInt8](repeating: 0, count: 48 * 96)
+            let rendered = pixels.withUnsafeMutableBytes { buf -> Bool in
+                guard let ctx = CGContext(data: buf.baseAddress, width: 48, height: 96, bitsPerComponent: 8,
+                    bytesPerRow: 48, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+                ctx.interpolationQuality = .medium
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 48, height: 96))
+                return true
+            }
+            return rendered ? pixels : nil
+        }
+        guard let x = sample(a), let y = sample(b) else { return false }
+        return zip(x,y).filter { abs(Int($0.0) - Int($0.1)) > 22 }.count < x.count / 50
+    }
+
     private func endGrant(_ reason: String) {
         grant = nil
+        directTask?.cancel()
+        directTask = nil
+        driving = false
         controller.gate.expireAll()
         window.finish()
         voice?.cancel()
@@ -140,7 +237,8 @@ final class LocalSession: ObservableObject, LocalHost {
     }
 
     var context: LocalContext? {
-        guard let grant, window.active, muse.connected, state.isReady, let frame,
+        guard let grant, window.active, state.isReady, let frame,
+              provider == .muse ? muse.connected : (driving && UIApplication.shared.applicationState == .background),
               frame.metadata.orientation == .portrait,
               (0...2).contains(Date().timeIntervalSince(frame.metadata.receivedAt)) else { return nil }
         return LocalContext(grant: grant, generation: frame.metadata.generation.rawValue,
@@ -161,7 +259,8 @@ final class LocalSession: ObservableObject, LocalHost {
     }
 
     func upload(_ data: Data, path: String) async -> Bool {
-        await muse.uploadFile(path: path, data: data)
+        guard provider == .muse else { return false }
+        return await muse.uploadFile(path: path, data: data)
     }
 
     func read(after: Date?, image: Bool, ocr: Bool, for token: LocalContext) async throws -> ([LocalLabel], Data?) {

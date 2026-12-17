@@ -29,3 +29,19 @@ jobs:
           xcodebuild -version
       - run: bash OnDevice/test.sh
       - run: bash OnDevice/build.sh check
+      - name: Package unsigned device build
+        run: |
+          mkdir -p build/Payload
+          ditto build/Local/Build/Products/Debug-iphoneos/MuseDiveLocal.app build/Payload/MuseDiveLocal.app
+          cd build
+          test -x Payload/MuseDiveLocal.app/MuseDiveLocal
+          ditto -c -k --keepParent Payload MuseDiveLocal-unsigned.ipa
+          unzip -tq MuseDiveLocal-unsigned.ipa
+          shasum -a 256 MuseDiveLocal-unsigned.ipa > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MuseDiveLocal-unsigned
+          if-no-files-found: error
+          path: |
+            build/MuseDiveLocal-unsigned.ipa
+            build/SHA256SUMS

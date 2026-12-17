@@ -87,6 +87,42 @@ import DeviceHubCore
         check(host.events == [.input(.character("a")), .input(.releaseAll)], "lost connection aborts input")
         _ = await invoke("phone.tap", ["x":5,"y":7], false)
         check(host.events.count == 2, "stopped")
+        let openAI = DirectClient(provider: .openAI, model: "test", key: "demo-openai")
+        let claude = DirectClient(provider: .anthropic, model: "test", key: "demo-claude")
+        let image = Data([1,2,3])
+        let a = try openAI.request(goal: "テスト", history: [], jpeg: image)
+        let b = try claude.request(goal: "テスト", history: [], jpeg: image)
+        check(a.url?.host == "api.openai.com" && a.value(forHTTPHeaderField:"Authorization") == "Bearer demo-openai", "OpenAI endpoint")
+        check(b.url?.host == "api.anthropic.com" && b.value(forHTTPHeaderField:"x-api-key") == "demo-claude", "Anthropic endpoint")
+        check(a.value(forHTTPHeaderField:"x-api-key") == nil && b.value(forHTTPHeaderField:"Authorization") == nil, "separate keys")
+        for req in [a,b] {
+            let body = String(decoding: req.httpBody!, as: UTF8.self)
+            check(body.contains("AQID") && !body.contains("demo-"), "input image, no key in prompt")
+        }
+        let muse = DirectClient(provider: .muse, model: "", key: "")
+        check((try? muse.request(goal: "", history: [], jpeg: image)) == nil, "Muse never uses model endpoints")
+        let tap = #"{"action":"tap","x":500,"y":250}"#
+        let response = try JSONSerialization.data(withJSONObject: ["status":"completed","output":[["type":"reasoning"],["type":"message","content":[["type":"output_text","text":tap]]]]] as [String:Any])
+        let claudeReply = try JSONSerialization.data(withJSONObject: ["stop_reason":"end_turn","content":[["type":"text","text":tap]]] as [String:Any])
+        check(try openAI.decision(response) == .tap(0.5,0.25), "Responses parser")
+        check(try claude.decision(claudeReply) == .tap(0.5,0.25), "Messages parser")
+        for bad in [#"{"action":"tap","x":true,"y":2}"#, #"{"action":"tap","x":1000,"y":2}"#,
+                    #"{"action":"run","plan":"HOME"}"#, #"{"action":"type","text":"hi\n"}"#,
+                    #"{"action":"home","other":"unexpected"}"#, "not json"] {
+            check((try? DirectAction.parse(bad)) == nil, "reject invalid action")
+        }
+        var calls = 0
+        let answer = try await DirectAgent.run(goal: "demo", size: host.size, capture: { image },
+            decide: { _, prior, _ in prior.isEmpty ? .tap(0.5,0.25) : .finish("完了") },
+            unchanged: { _ in true }, invoke: { cmd,params in
+                calls += 1
+                check(cmd == "phone.tap" && params["x"] as? Double == 195 && params["y"] as? Double == 211, "normalization")
+                return ["ok":true]
+            })
+        check(calls == 1 && answer == "完了", "one command then finish")
+        let result = try? await DirectAgent.run(goal:"demo", size:host.size, capture:{ image },
+            decide:{ _,_,_ in .home }, unchanged:{ _ in false }, invoke:{ _,_ in calls += 1; return ["ok":true] })
+        check(result == nil && calls == 1, "reject a stale screenshot")
         print("Passed \(count) assertions with cell-use and simulated transport")
     }
 }

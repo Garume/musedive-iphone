@@ -1,5 +1,6 @@
 @preconcurrency import BackgroundTasks
 import Foundation
+import UIKit
 
 /// Only enable Muse after iOS approves a finite, user-started foreground continuation.
 @MainActor final class ControlWindow {
@@ -7,12 +8,34 @@ import Foundation
     private var job: BGContinuedProcessingTask?
     private var timer: Task<Void, Never>?
     private var deadline: ContinuousClock.Instant?
-    var active: Bool { job != nil && ContinuousClock.now < (deadline ?? .now) }
+    private var shortTask = UIBackgroundTaskIdentifier.invalid
+    var active: Bool { (job != nil || shortTask != .invalid) && ContinuousClock.now < (deadline ?? .now) }
 
     func begin(tick: @escaping (Int) -> Void, ended: @escaping (String) -> Void) {
         guard id == nil, let bundle = Bundle.main.bundleIdentifier else { return }
         let name = bundle + ".musedive." + UUID().uuidString
         id = name
+        // Re-signing can change the bundle ID without rewriting Info.plist.
+        // Avoid submitting an unpermitted identifier. Use only iOS-granted time.
+        let allowed = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
+        if !allowed.contains(bundle + ".musedive.*") {
+            shortTask = UIApplication.shared.beginBackgroundTask(withName: "MuseDive Local") { [weak self] in
+                Task { @MainActor in
+                    if self?.id == name { ended("iOS のバックグラウンド実行時間が終了しました") }
+                }
+            }
+            guard shortTask != .invalid else { ended("バックグラウンド実行を開始できませんでした"); return }
+            deadline = .now + .seconds(25)
+            timer = Task { [weak self] in
+                for seconds in (1...25).reversed() {
+                    guard self?.id == name, !Task.isCancelled else { return }
+                    tick(seconds)
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+                if self?.id == name { ended("再署名後の短時間モードが終了しました") }
+            }
+            return
+        }
         let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: name, using: .main) { [weak self] received in
             MainActor.assumeIsolated {
                 guard let self, self.id == name, let job = received as? BGContinuedProcessingTask else {
@@ -42,7 +65,7 @@ import Foundation
         }
         guard registered else { ended("バックグラウンド処理を登録できませんでした"); return }
         let request = BGContinuedProcessingTaskRequest(identifier: name, title: "MuseDive Local",
-                                                      subtitle: "Muse が画面を読み取り、操作できます")
+                                                      subtitle: "AI が画面を読み取り、操作できます")
         request.strategy = .fail
         timer = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(10)) } catch { return }
@@ -62,7 +85,10 @@ import Foundation
         timer?.cancel()
         timer = nil
         deadline = nil
-        if let job {
+        if shortTask != .invalid {
+            UIApplication.shared.endBackgroundTask(shortTask)
+            shortTask = .invalid
+        } else if let job {
             job.expirationHandler = nil
             job.setTaskCompleted(success: true)
         } else if let id {
