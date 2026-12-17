@@ -16,10 +16,8 @@ for target in aarch64-apple-ios aarch64-apple-ios-sim; do
         --manifest-path "$root/OnDevice/Native/Cargo.toml"
     mkdir -p "$out/$target"
     cp "$out/cargo/$target/release/libmusedive_native.a" "$out/$target/libdevice_hub_ffi.a"
-    xcrun nm -gU "$out/$target/libdevice_hub_ffi.a" > "$out/$target/symbols.txt"
-    for symbol in start running pause resume stop; do
-        rg -q " _md_loopback_${symbol}$" "$out/$target/symbols.txt"
-    done
+    # Link every public entry point. Apple's nm cannot parse newer Rust bitcode
+    # members that the linker does not need to extract from the static archive.
     minimum=-miphoneos-version-min=27.0
     if [[ "$target" == *-sim ]]; then minimum=-mios-simulator-version-min=27.0; fi
     xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -Wall -Wextra -Werror \
