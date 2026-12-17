@@ -33,19 +33,34 @@ struct Server {
     alive: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     address: SocketAddr,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<Tunn>>,
+    tunnel: Option<Tunn>,
 }
 
 impl Server {
     fn start(private: [u8; 32], public: [u8; 32], port: u16) -> io::Result<Self> {
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, port))?;
+        let mut server = Self {
+            alive: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+            address: (Ipv4Addr::LOCALHOST, port).into(),
+            worker: None,
+            tunnel: Some(Tunn::new(StaticSecret::from(private), PublicKey::from(public), None, None, 0, None)),
+        };
+        server.resume()?;
+        Ok(server)
+    }
+
+    fn resume(&mut self) -> io::Result<()> {
+        if self.alive.load(Ordering::Acquire) { return Ok(()); }
+        self.pause();
+        let socket = UdpSocket::bind(self.address)?;
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
-        let address = socket.local_addr()?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let alive = Arc::new(AtomicBool::new(true));
-        let stopped = stop.clone();
-        let running = alive.clone();
-        let mut tunnel = Tunn::new(StaticSecret::from(private), PublicKey::from(public), None, None, 0, None);
+        self.address = socket.local_addr()?;
+        let mut tunnel = self.tunnel.take().ok_or_else(|| io::Error::other("WireGuard state unavailable"))?;
+        self.stop.store(false, Ordering::Release);
+        let stopped = self.stop.clone();
+        let running = self.alive.clone();
+        self.alive.store(true, Ordering::Release);
         let worker = thread::Builder::new().name("musedive-loopback".into()).spawn(move || {
             let mut incoming = vec![0; 65_536];
             let mut plain = vec![0; 65_568];
@@ -90,18 +105,28 @@ impl Server {
                 }
             }
             running.store(false, Ordering::Release);
-        })?;
-        Ok(Self { alive, stop, address, worker: Some(worker) })
+            tunnel
+        });
+        match worker {
+            Ok(worker) => { self.worker = Some(worker); Ok(()) }
+            Err(error) => { self.alive.store(false, Ordering::Release); Err(error) }
+        }
+    }
+
+    fn pause(&mut self) {
+        let Some(worker) = self.worker.take() else { return; };
+        self.stop.store(true, Ordering::Release);
+        // Wake recv_from so teardown normally does not wait for its read timeout.
+        if let Ok(wake) = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)) { let _ = wake.send_to(&[0], self.address); }
+        // Keep counters and negotiated keys in memory while the socket is closed.
+        // WireGuard still has this session; forgetting it would stall a quick reconnect.
+        self.tunnel = worker.join().ok();
+        self.alive.store(false, Ordering::Release);
     }
 }
 
 impl Drop for Server {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        // Wake recv_from so teardown normally does not wait for its read timeout.
-        if let Ok(wake) = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)) { let _ = wake.send_to(&[0], self.address); }
-        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
-    }
+    fn drop(&mut self) { self.pause(); }
 }
 
 /// # Safety
@@ -123,6 +148,21 @@ pub unsafe extern "C" fn md_loopback_start(private: *const u8, public: *const u8
 pub unsafe extern "C" fn md_loopback_running(handle: *const std::ffi::c_void) -> i32 {
     if handle.is_null() { return 0; }
     i32::from((*handle.cast::<Server>()).alive.load(Ordering::Acquire))
+}
+
+/// # Safety
+/// The live handle must not be used concurrently during pause or resume.
+#[no_mangle]
+pub unsafe extern "C" fn md_loopback_pause(handle: *mut std::ffi::c_void) {
+    if !handle.is_null() { (*handle.cast::<Server>()).pause(); }
+}
+
+/// # Safety
+/// The live handle must not be used concurrently during pause or resume.
+#[no_mangle]
+pub unsafe extern "C" fn md_loopback_resume(handle: *mut std::ffi::c_void) -> i32 {
+    if handle.is_null() { return 0; }
+    i32::from((*handle.cast::<Server>()).resume().is_ok())
 }
 
 /// # Safety
@@ -166,7 +206,7 @@ mod tests {
     #[test]
     fn real_wireguard_handshake_reflection_and_replay_rejection() {
         let server_key = StaticSecret::from([7; 32]); let client_key = StaticSecret::from([9; 32]);
-        let server = Server::start(server_key.to_bytes(), PublicKey::from(&client_key).to_bytes(), 0).unwrap();
+        let mut server = Server::start(server_key.to_bytes(), PublicKey::from(&client_key).to_bytes(), 0).unwrap();
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let mut client = Tunn::new(client_key, PublicKey::from(&server_key), None, None, 1, None);
@@ -189,6 +229,22 @@ mod tests {
         socket.send_to(&replay, server.address).unwrap();
         assert!(socket.recv_from(&mut input).is_err());
         assert!(server.alive.load(Ordering::Acquire));
+        server.pause();
+        assert!(!server.alive.load(Ordering::Acquire));
+        // The socket is released, but the same client session works after resume.
+        let occupied = UdpSocket::bind(server.address).unwrap();
+        assert!(server.resume().is_err());
+        drop(occupied);
+        server.resume().unwrap();
+        let TunnResult::WriteToNetwork(encrypted) = client.encapsulate(&packet(), &mut out) else { panic!("resume encrypt"); };
+        socket.send_to(encrypted, server.address).unwrap();
+        let (length, _) = socket.recv_from(&mut input).unwrap();
+        match client.decapsulate(Some(Ipv4Addr::LOCALHOST.into()), &input[..length], &mut plain) {
+            TunnResult::WriteToTunnelV4(actual, _) => assert_eq!(actual, expected),
+            other => panic!("resume reflection: {other:?}"),
+        }
+        socket.send_to(&replay, server.address).unwrap();
+        assert!(socket.recv_from(&mut input).is_err());
     }
 
     #[test]
@@ -197,6 +253,11 @@ mod tests {
         assert!(Server::start([7; 32], [9; 32], port).is_err());
         drop(first);
         assert!(Server::start([7; 32], [9; 32], port).is_ok());
-        unsafe { assert!(md_loopback_start(std::ptr::null(), std::ptr::null(), port).is_null()); assert_eq!(md_loopback_running(std::ptr::null()), 0); }
+        unsafe {
+            assert!(md_loopback_start(std::ptr::null(), std::ptr::null(), port).is_null());
+            assert_eq!(md_loopback_running(std::ptr::null()), 0);
+            assert_eq!(md_loopback_resume(std::ptr::null_mut()), 0);
+            md_loopback_pause(std::ptr::null_mut());
+        }
     }
 }

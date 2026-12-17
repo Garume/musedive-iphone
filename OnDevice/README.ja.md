@@ -17,7 +17,7 @@ WireGuard には二つの設定を登録します。インストールと署名�
 ### アプリを入れる
 
 1. **ファイルを取得する。** iPhone の Safari で GitHub にログインし、[ビルド一覧](https://github.com/Garume/musedive-iphone/actions/workflows/musedive-local.yml)から成功した最新の実行を開きます。Artifacts の **MuseDiveLocal-unsigned** を保存し、「ファイル」で ZIP を展開します。中の **MuseDiveLocal-unsigned.ipa** を使います。未署名なので、タップするだけでは入りません。
-2. **端末上のインストーラーを準備する。** a-Shell mini に下のコマンドを貼り付けて実行します。[siboot 公式手順](https://github.com/FrizzleM/siboot/tree/main/ashell#running-it)に従い、WireGuard の Loopback 設定を作ってオンにし、Wi-Fi に接続します。a-Shell のローカルネットワーク利用を許可します。デベロッパモードがまだ表示されない場合は、siboot でペアリングを開始してから「設定 → プライバシーとセキュリティ → デベロッパモード」をオンにし、再起動します。次に a-Shell で `siboot` を実行し、Settings の「Pair with siboot」に表示された6桁のコードを入力します。Apple アカウントで自分のアプリに署名する方式です。認証情報はチャットへ送らず、入手元を確認したツール内で入力します。
+2. **端末上のインストーラーを準備する。** a-Shell mini に下のコマンドを貼り付けて実行します。[siboot 公式手順](https://github.com/FrizzleM/siboot/tree/main/ashell#running-it)に従い、WireGuard の Loopback 設定を作ってオンにし、Wi-Fi に接続します。a-Shell のローカルネットワーク利用を許可します。デベロッパモードがまだ表示されない場合は、siboot でペアリングを開始してから「設定 → プライバシーとセキュリティ → デベロッパモード」をオンにし、再起動します。次に a-Shell で `siboot` を実行し、設定の「Pair with siboot」を選び、siboot に表示された6桁のコードを入力します。Apple アカウントで自分のアプリに署名する方式です。認証情報はチャットへ送らず、入手元を確認したツール内で入力します。
 3. **IPA を選んでインストールする。** siboot の Install で「ファイル」から上の IPA を選びます。署名してインストールしたら、「設定 → 一般 → VPN とデバイス管理」で自分の開発者を信頼し、MuseDive Local を起動します。無料 Apple アカウントの場合、署名は7日ごとに更新が必要です。siboot の My apps から更新できます。siboot とこの IPA の組み合わせは実機未検証です。
 4. **MuseDive の接続設定を作る。** 下の「この iPhone と接続する」に進みます。開発者向けの準備で止まる場合は、その下の「開発者向けサービスの準備」も確認してください。アプリのインストール成功だけでは、画面と入力が使えるとは限りません。
 
@@ -71,7 +71,7 @@ bash OnDevice/build.sh stage
 
 「画面と入力の準備ができました」と表示されたら、いったん「操作と接続を停止」を押します。準備に失敗したら [cell-use の端末設定](https://github.com/Raynan00/cell-use/blob/61871a1df2ffe9850c13b599318b6c4e4292daee/Docs/setup.md) も確認してください。
 
-WireGuard の通信は、このアプリが起動している間だけ処理します。接続時には実際の往復通信を確認し、通らなければペアリングや操作を始めません。停止後はアプリ内の受信処理も終了します。WireGuard のスイッチは別途オフにしてください。設定が合わない場合は MuseDive Local で作り直して読み込みます。
+WireGuard の通信は、このアプリが起動している間だけ処理します。接続時には実際の往復通信を確認し、通らなければペアリングや操作を始めません。停止後はアプリ内の受信処理も終了します。アプリ内に通信状態を保持し、次の接続で再利用します。アプリを終了・再起動した直後に接続できなければ、WireGuard の MuseDive を一度オフにしてからオンにしてください。使い終わったら WireGuard のスイッチも別途オフにします。設定が合わない場合は MuseDive Local で作り直して読み込みます。
 
 LocalDevVPN を入手済みの場合は「接続用アプリ」で LocalDevVPN を選び、そちらの Tunnel IP を `10.7.1.1/32`、Device IP を `10.7.0.1/32` にします。WireGuard と同時には使いません。
 
@@ -112,7 +112,7 @@ ChatGPT の戻り先・アカウント照合・利用許可・モデル一覧・
 
 `bash OnDevice/test.sh` で Swift の構文、cell-use の入力処理、DeviceHubCore の座標とキー変換、模擬端末でのコマンドを確認します。`bash OnDevice/build.sh check` では Xcode 27 を使い、署名なしで実機向けビルドを確認します。
 
-`cargo +1.95.0 test --locked --manifest-path OnDevice/Loopback/Cargo.toml` では、実際の UDP ソケットと WireGuard 暗号処理による通信、パケットの折り返し、再送攻撃の拒否、停止後の受信口の解放を確認します。iOS の WireGuard アプリとの接続、設定ファイルの共有、バックグラウンドでの通信は実機での確認が必要です。
+`cargo +1.95.0 test --locked --manifest-path OnDevice/Loopback/Cargo.toml` では、実際の UDP ソケットと WireGuard 暗号処理による通信、パケットの折り返し、再送攻撃の拒否、停止後の受信口の解放、同じ接続情報での再開を確認します。iOS の WireGuard アプリとの接続、設定ファイルの共有、バックグラウンドでの通信は実機での確認が必要です。
 
 実機では USB を外した状態で、ホームへの遷移、設定画面のラベルタップ、スクロール、空のメモへの英語・日本語入力、操作の途中での停止を順に確認してください。停止後は新たな入力が届かず、再接続しても未実行の操作が再開されないことを確認します。
 

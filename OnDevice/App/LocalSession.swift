@@ -100,7 +100,7 @@ final class LocalSession: ObservableObject, LocalHost {
         setupID = id
         state = .startingTunnel
         setupTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.setupID == id else { return }
             let connected = await self.loopback.check()
             guard !Task.isCancelled, self.setupID == id else { return }
             if connected { action() }

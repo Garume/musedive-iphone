@@ -14,6 +14,8 @@ import UIKit
     private var handle: UnsafeMutableRawPointer?
     private var probe: LoopbackProbe?
 
+    deinit { if let handle { md_loopback_stop(handle) } }
+
     private struct Keys: Codable {
         let server: Data
         let client: Data
@@ -62,6 +64,7 @@ import UIKit
     private func start() throws {
         if let handle {
             if md_loopback_running(handle) != 0 { return }
+            if md_loopback_resume(handle) != 0 { return }
             md_loopback_stop(handle)
             self.handle = nil
         }
@@ -89,7 +92,7 @@ import UIKit
             if probe === current { probe = nil }
             guard !Task.isCancelled else { return false }
             message = success ? "この iPhone との接続を確認しました" :
-                (mode == .wireGuard ? "Wi-Fi と WireGuard の MuseDive をオンにしてください。ほかの VPN は同時に使えません。" : "Wi-Fi と LocalDevVPN の設定を確認してください。")
+                (mode == .wireGuard ? "Wi-Fi を確認し、WireGuard の MuseDive を一度オフにしてからオンにしてください。ほかの VPN は同時に使えません。" : "Wi-Fi と LocalDevVPN の設定を確認してください。")
             return success
         } catch {
             message = (error as? LocalFailure)?.message ?? "この iPhone との接続を準備できませんでした。"
@@ -104,7 +107,7 @@ import UIKit
 
     func stop() {
         cancelCheck()
-        if let handle { md_loopback_stop(handle); self.handle = nil }
+        if let handle { md_loopback_pause(handle) }
     }
 }
 
