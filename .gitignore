@@ -4,6 +4,8 @@ build/
 DerivedData/
 *.xcresult
 .build/
+OnDevice/Loopback/target/
+__pycache__/
 Automation/*.xcodeproj
 Config/local.env
 Config/AdvPilot.local.xcconfig

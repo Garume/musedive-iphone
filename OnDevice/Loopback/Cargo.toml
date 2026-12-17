@@ -1,0 +1,19 @@
+[package]
+name = "musedive-loopback"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "musedive_loopback"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+boringtun = { version = "=0.7.1", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"

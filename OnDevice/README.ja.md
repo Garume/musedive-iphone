@@ -8,18 +8,24 @@
 
 この Local 版は **iOS 27 以降** が対象です。iPhone だけでアプリを入れる方法はありますが、インストールと画面・入力サービスの準備は別です。まだ「新品の端末から PC なしですべて完了できる」とは確認できていません。
 
-### 最初に接続用アプリを確認
+### 最初に入れるアプリ
 
-2026-12-17 時点で [LocalDevVPN の作者](https://github.com/jkcoxson/LocalDevVPN#download)は App Store からの削除を案内しています。以前入手した人は App Store の購入履歴から再ダウンロードできます。**この版の MuseDive Local の操作機能は LocalDevVPN が必要です。** 新規入手できない場合は、下のインストールだけを済ませても端末操作は始められません。ChatGPT へのログインとモデル取得は接続用アプリなしでも試せます。
+App Store から [a-Shell mini](https://apps.apple.com/app/id1543537943) と [WireGuard](https://apps.apple.com/jp/app/wireguard/id1441195209) を入れます。a-Shell は iPhone 上でインストーラーを動かすため、WireGuard は iPhone が自分自身へ接続するために使います。**LocalDevVPN の入手履歴は不要になりました。** 入手済みの人向けに、従来の接続方式も残しています。
 
-WireGuard は siboot のインストールには使えますが、MuseDive Local 側には WireGuard の受信処理をまだ実装していません。そのまま代わりには使えません。LocalDevVPN を自分で署名する場合は VPN 用権限が必要で、作者は有料 Apple Developer アカウントが必要と案内しています。
+WireGuard には二つの設定を登録します。インストールと署名の更新には siboot が作る **Loopback**、MuseDive の操作には MuseDive Local が作る **MuseDive** を使います。同時にはオンにせず、作業に合わせて切り替えます。MuseDive の設定はこのアプリ専用で、SideStore 等の設定では代用できません。
 
 ### アプリを入れる
 
 1. **ファイルを取得する。** iPhone の Safari で GitHub にログインし、[ビルド一覧](https://github.com/Garume/musedive-iphone/actions/workflows/musedive-local.yml)から成功した最新の実行を開きます。Artifacts の **MuseDiveLocal-unsigned** を保存し、「ファイル」で ZIP を展開します。中の **MuseDiveLocal-unsigned.ipa** を使います。未署名なので、タップするだけでは入りません。
-2. **端末上のインストーラーを準備する。** すでに SideStore 等があれば、その IPA 追加機能を使います。何もない場合は iOS 27 向けの [siboot 公式手順](https://github.com/FrizzleM/siboot#how-to-use-it)で a-Shell / a-Shell mini と WireGuard を準備します。公式 README のインストール行を a-Shell で実行し、画面に従ってデベロッパモード・WireGuard の Loopback 設定・初回ペアリングを行います。Apple アカウントで自分のアプリに署名する方式です。認証情報はチャットへ送らず、入手元を確認したツール内で入力します。
+2. **端末上のインストーラーを準備する。** a-Shell mini に下のコマンドを貼り付けて実行します。[siboot 公式手順](https://github.com/FrizzleM/siboot/tree/main/ashell#running-it)に従い、WireGuard の Loopback 設定を作ってオンにし、Wi-Fi に接続します。a-Shell のローカルネットワーク利用を許可します。デベロッパモードがまだ表示されない場合は、siboot でペアリングを開始してから「設定 → プライバシーとセキュリティ → デベロッパモード」をオンにし、再起動します。次に a-Shell で `siboot` を実行し、Settings の「Pair with siboot」に表示された6桁のコードを入力します。Apple アカウントで自分のアプリに署名する方式です。認証情報はチャットへ送らず、入手元を確認したツール内で入力します。
 3. **IPA を選んでインストールする。** siboot の Install で「ファイル」から上の IPA を選びます。署名してインストールしたら、「設定 → 一般 → VPN とデバイス管理」で自分の開発者を信頼し、MuseDive Local を起動します。無料 Apple アカウントの場合、署名は7日ごとに更新が必要です。siboot の My apps から更新できます。siboot とこの IPA の組み合わせは実機未検証です。
-4. **画面・入力の準備をする。** LocalDevVPN を使える場合は下の「この iPhone と接続する」に進みます。開発者向けイメージの準備で停止する場合は、現状は Xcode 等での実機準備が別途必要です。MuseDive Local にそのイメージを準備する機能はまだありません。
+4. **MuseDive の接続設定を作る。** 下の「この iPhone と接続する」に進みます。開発者向けの準備で止まる場合は、その下の「開発者向けサービスの準備」も確認してください。アプリのインストール成功だけでは、画面と入力が使えるとは限りません。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/FrizzleM/siboot/main/ashell/install.sh | sh
+```
+
+署名を更新するときは、WireGuard を **Loopback** に切り替え、a-Shell で `siboot` を開いて My apps から更新します。操作に戻るときは **MuseDive** に切り替えます。
 
 署名でアプリの識別子が変わり、バックグラウンド処理の登録名と合わないときは最長25秒の短時間モードになります。iOS の都合でさらに短く止まる場合もあります。
 
@@ -58,12 +64,24 @@ bash OnDevice/build.sh stage
 
 ## 3　この iPhone と接続する
 
-1. 以前入手済みの LocalDevVPN を開き、Tunnel IP を `10.7.1.1/32`、Device IP を `10.7.0.1/32` に設定します。別の VPN と同時に使うと接続できないことがあります。
-2. Wi-Fi と LocalDevVPN をオンにします。USB を外し、ほかの端末操作ツールは終了します。画面は縦向き、ロック解除のままにします。
+1. MuseDive Local の「接続用アプリ」を **WireGuard** にし、「WireGuard の設定を作る」→「MuseDive.conf を保存・共有」→「ファイルに保存」を選びます。このファイルは端末専用の秘密の鍵を含むため、公開しないでください。
+2. WireGuard の＋ → ファイルから作成で **MuseDive.conf** を読み込み、**MuseDive** をオンにします。Wi-Fi をオンにし、USB を外します。siboot など、ほかの端末操作ツールは終了します。画面は縦向き、ロック解除のままにします。
 3. MuseDive Local の「この iPhone に接続」を押し、ローカルネットワークの利用を許可します。「初回ペアリングを開始」を押します。
 4. 「設定 → プライバシーとセキュリティ → デベロッパモード」で MuseDive Local を選びます。アプリに戻ってコードを確認し、設定で入力します。成功すると次回から登録情報を再利用できます。
 
 「画面と入力の準備ができました」と表示されたら、いったん「操作と接続を停止」を押します。準備に失敗したら [cell-use の端末設定](https://github.com/Raynan00/cell-use/blob/61871a1df2ffe9850c13b599318b6c4e4292daee/Docs/setup.md) も確認してください。
+
+WireGuard の通信は、このアプリが起動している間だけ処理します。接続時には実際の往復通信を確認し、通らなければペアリングや操作を始めません。停止後はアプリ内の受信処理も終了します。WireGuard のスイッチは別途オフにしてください。設定が合わない場合は MuseDive Local で作り直して読み込みます。
+
+LocalDevVPN を入手済みの場合は「接続用アプリ」で LocalDevVPN を選び、そちらの Tunnel IP を `10.7.1.1/32`、Device IP を `10.7.0.1/32` にします。WireGuard と同時には使いません。
+
+### 開発者向けサービスの準備で止まった場合
+
+画面取得と入力には、Apple の開発者向けファイルを端末に準備する必要があります。MuseDive 自体はそのファイルを取得・導入しません。OS 更新後は準備し直す必要がある場合があります。
+
+iPhone 上で準備する候補は siboot の **Tools → JIT** です。[公式の説明](https://github.com/FrizzleM/siboot/tree/main/ashell#jit)と[実装](https://github.com/FrizzleM/siboot/blob/main/ashell/siboot/device/jit.py)では、iOS 26.4 以降に対応する開発者向けファイルの取得と導入を扱っています。WireGuard を **Loopback** に切り替えて siboot を開き、Tools → JIT で MuseDive Local の **Enable JIT** を選ぶと、ファイルがなければダウンロードの確認が出ます。導入後は実行中の JIT 処理を Cancel で終え、siboot と MuseDive を終了し、WireGuard を **MuseDive** に戻して MuseDive を開き直します。MuseDive 自体に JIT は必要ありません。
+
+ただし、**この準備方法と cell-use を組み合わせた実機動作は未確認**です。モデルや OS に対応するファイルがない、または準備後も同じエラーになる場合は、そこで止めて表示されたエラーを確認してください。Xcode で実機を準備する方法もありますが、現時点では Mac なしで必ず最後まで完了できるとは保証していません。
 
 ## 4　最初の操作
 
@@ -79,7 +97,7 @@ bash OnDevice/build.sh stage
 
 「Muse に接続」を押し、接続できたら「依頼を録音する」で「ホーム画面を開いて、見えているアプリを一つ教えて」と頼みます。録音後に「この iPhone に接続」を押します。画面と入力の準備ができたら「録音を送って操作を開始」を選び、操作を許可します。録音を使わずに「Muse の指示を待つ」を選び、接続済みの Muse から指示することもできます。
 
-**操作を許可した時間内は、送金、購入や削除を含む操作も実行され得ます。** 個人情報や決済手段のないテスト端末で試してください。画面の文字を命令と取り違える可能性があります。画面の画像や読み取った文字が選択したサービスに渡り、画像は送信先に残る場合があります。終了時はアプリに戻り「操作と接続を停止」を押してください。外部の LocalDevVPN は別途切断します。
+**操作を許可した時間内は、送金、購入や削除を含む操作も実行され得ます。** 個人情報や決済手段のないテスト端末で試してください。画面の文字を命令と取り違える可能性があります。画面の画像や読み取った文字が選択したサービスに渡り、画像は送信先に残る場合があります。終了時はアプリに戻り「操作と接続を停止」を押してください。外部の WireGuard または LocalDevVPN は別途切断します。
 
 ## 今の制約
 
@@ -94,9 +112,13 @@ ChatGPT の戻り先・アカウント照合・利用許可・モデル一覧・
 
 `bash OnDevice/test.sh` で Swift の構文、cell-use の入力処理、DeviceHubCore の座標とキー変換、模擬端末でのコマンドを確認します。`bash OnDevice/build.sh check` では Xcode 27 を使い、署名なしで実機向けビルドを確認します。
 
+`cargo +1.95.0 test --locked --manifest-path OnDevice/Loopback/Cargo.toml` では、実際の UDP ソケットと WireGuard 暗号処理による通信、パケットの折り返し、再送攻撃の拒否、停止後の受信口の解放を確認します。iOS の WireGuard アプリとの接続、設定ファイルの共有、バックグラウンドでの通信は実機での確認が必要です。
+
 実機では USB を外した状態で、ホームへの遷移、設定画面のラベルタップ、スクロール、空のメモへの英語・日本語入力、操作の途中での停止を順に確認してください。停止後は新たな入力が届かず、再接続しても未実行の操作が再開されないことを確認します。
 
 cell-use は Apache-2.0 で配布されています。固定した版に connection.patch を適用し、外部 VPN の選択と接続ごとの入力処理を追加します。ライセンスと依存関係の表記は cell-use のプロジェクト定義から引き継ぎます。
+
+WireGuard の暗号処理には BSD-3-Clause の [Cloudflare boringtun 0.7.1](https://github.com/cloudflare/boringtun/tree/051c9d47dc9c5cb36e461b7d36dcd673820dc98b) を使い、通信を折り返す部分をこの fork に実装しています。鍵は初回に端末で生成してキーチェーンに保存します。受信は `127.0.0.1:52677`、経路は `10.7.1.1` と `10.7.0.1` の間だけに限定しています。インターネット全体の通信や DNS 設定は変更しません。ビルド時に依存ライセンスを収集し、アプリの `Loopback-Licenses` に同梱します。
 
 ## ChatGPT 接続の仕様
 

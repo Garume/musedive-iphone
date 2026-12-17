@@ -27,6 +27,10 @@ jobs:
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           xcodebuild -version
+      - name: Test WireGuard connection
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 test --locked --manifest-path OnDevice/Loopback/Cargo.toml
       - run: bash OnDevice/test.sh
       - run: bash OnDevice/build.sh check
       - name: Package unsigned device build

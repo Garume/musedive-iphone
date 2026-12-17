@@ -14,6 +14,7 @@ final class LocalSession: ObservableObject, LocalHost {
     let recorder = VoiceRecorder()
     let window = ControlWindow()
     let chatGPT = ChatGPTAuth()
+    let loopback = LocalLoopback()
     private lazy var controller = LocalController(self)
     private var connection: CellUseConnection?
     private var frame: RemoteDisplayFrame?
@@ -24,6 +25,8 @@ final class LocalSession: ObservableObject, LocalHost {
     private var directTask: Task<Void, Never>?
     private var preparing: UUID?
     private var runKey = ""
+    private var setupTask: Task<Void, Never>?
+    private var setupID = UUID()
     @Published private(set) var provider: Provider = .openAI
     @Published var model = Provider.openAI.preset
     @Published var apiKey = ""
@@ -85,10 +88,33 @@ final class LocalSession: ObservableObject, LocalHost {
     }
 
     func connect(_ device: String? = nil) {
-        connection?.connect(deviceID: device)
+        prepareConnection { [weak self] in self?.connection?.connect(deviceID: device) }
     }
 
-    func pair() { connection?.pair() }
+    func pair() { prepareConnection { [weak self] in self?.connection?.pair() } }
+
+    private func prepareConnection(_ action: @escaping @MainActor () -> Void) {
+        guard !busy, !listening, state != .stopping, !loopback.checking else { return }
+        setupTask?.cancel()
+        let id = UUID()
+        setupID = id
+        state = .startingTunnel
+        setupTask = Task { [weak self] in
+            guard let self else { return }
+            let connected = await self.loopback.check()
+            guard !Task.isCancelled, self.setupID == id else { return }
+            if connected { action() }
+            else { self.state = .needsAction(.tunnel) }
+        }
+    }
+
+    func backgrounded() {
+        guard !busy, !listening else { return }
+        // The native pairing flow holds a system background lease for the visit to Settings.
+        if case .pairing = state { return }
+        if state == .idle { loopback.stop() }
+        else { stop() }
+    }
 
     func record() async {
         guard !listening, !busy, state == .idle else { return }
@@ -238,6 +264,10 @@ final class LocalSession: ObservableObject, LocalHost {
     }
 
     func stop(_ reason: String = "停止しました") {
+        setupTask?.cancel(); setupTask = nil
+        loopback.cancelCheck()
+        let id = UUID()
+        setupID = id
         endGrant(reason)
         listening = false
         recorder.stop()
@@ -248,6 +278,8 @@ final class LocalSession: ObservableObject, LocalHost {
         Task { [weak self] in
             guard let self else { return }
             await self.connection?.disconnect()
+            guard self.setupID == id else { return }
+            self.loopback.stop()
             self.state = .idle
         }
     }

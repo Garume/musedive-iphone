@@ -1,0 +1,4 @@
+module MuseLoopback {
+    header "MuseLoopback.h"
+    export *
+}

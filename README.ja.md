@@ -1,6 +1,6 @@
 # MuseDive for iPhone
 
-**ESP32 を使わない場合は [MuseDive Local の手順](OnDevice/README.ja.md) をご覧ください。** この fork の Local 版は GPT（ChatGPT の契約枠）・Claude（API キー）・Muse に対応します。iOS 27 以降が必要です。初回の署名、接続用 VPN、開発者向けサービスの準備には条件があります。以下は元の ESP32 版の説明です。
+**ESP32 を使わない場合は [MuseDive Local の手順](OnDevice/README.ja.md) をご覧ください。** この fork の Local 版は GPT（ChatGPT の契約枠）・Claude（API キー）・Muse に対応します。iOS 27 以降と WireGuard を使い、LocalDevVPN の入手履歴は不要です。初回の署名と開発者向けサービスの準備には条件があり、一連の実機動作は未検証です。以下は元の ESP32 版の説明です。
 
 [English](README.md) · [必要なもの](#必要なもの) · [クイックスタート](#クイックスタート) · [ファームウェア書き込み](https://notef-neighbor.github.io/musedive-iphone/)
 

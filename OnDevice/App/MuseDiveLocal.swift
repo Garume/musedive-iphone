@@ -6,7 +6,7 @@ struct MuseDiveLocal: App {
     @StateObject private var session = LocalSession()
     var body: some Scene {
         WindowGroup {
-            LocalView(session: session, muse: session.muse, chatGPT: session.chatGPT)
+            LocalView(session: session, muse: session.muse, chatGPT: session.chatGPT, loopback: session.loopback)
         }
     }
 }
@@ -15,6 +15,7 @@ private struct LocalView: View {
     @ObservedObject var session: LocalSession
     @ObservedObject var muse: MuseBridge
     @ObservedObject var chatGPT: ChatGPTAuth
+    @ObservedObject var loopback: LocalLoopback
     @State private var confirming = false
     @Environment(\.scenePhase) private var phase
     var body: some View {
@@ -57,9 +58,25 @@ private struct LocalView: View {
                     }
                 }
                 Section("2　この iPhone") {
+                    if !session.busy {
+                        Picker("接続用アプリ", selection: $loopback.mode) {
+                            ForEach(LocalLoopback.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }.disabled(session.state != .idle || loopback.checking)
+                        if loopback.mode == .wireGuard {
+                            Link("WireGuard を入手", destination: URL(string: "https://apps.apple.com/app/id1441195209")!)
+                            Button("WireGuard の設定を作る") { loopback.exportConfiguration() }
+                                .disabled(session.state != .idle)
+                            if let url = loopback.configurationURL {
+                                ShareLink("MuseDive.conf を保存・共有", item: url)
+                                Text("WireGuard の＋からこのファイルを読み込み、MuseDive をオンにして戻ってください。設定ファイルは公開しないでください。")
+                                    .font(.footnote)
+                            }
+                        }
+                        if !loopback.message.isEmpty { Text(loopback.message).font(.footnote) }
+                    }
                     connection
                     if !session.busy {
-                        Text("Wi-Fi と LocalDevVPN をオンにし、縦向きでロックを解除してください。")
+                        Text("Wi-Fi と選んだ接続用アプリをオンにし、縦向きでロックを解除してください。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -81,6 +98,7 @@ private struct LocalView: View {
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: phase) { _, next in
                 if next == .active && session.driving { session.stop() }
+                if next == .background { session.backgrounded() }
             }
             .confirmationDialog("最長2分間、\(session.provider.recipient) に画面を送信して操作を許可しますか？",
                                 isPresented: $confirming, titleVisibility: .visible) {
@@ -155,7 +173,10 @@ private struct LocalView: View {
         case .stopping:
             ProgressView("切断中")
         case .needsAction(let issue):
-            Text(issue == .tunnel ? "LocalDevVPN の接続と Device IP を確認してください。" : issue.message)
+            Text(issue == .tunnel ? "接続設定を確認して、再接続してください。WireGuard では MuseDive の設定をオンにします。" : issue.message)
+            if issue == .prepareServices {
+                Link("開発者向けサービスの準備手順", destination: URL(string: "https://github.com/Garume/musedive-iphone/blob/main/OnDevice/README.ja.md#開発者向けサービスの準備で止まった場合")!)
+            }
             Button("再接続") { session.connect() }
             Button("ペアリングをやり直す") { session.pair() }
         }

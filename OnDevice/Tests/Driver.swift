@@ -124,6 +124,14 @@ import DeviceHubCore
             decide:{ _,_,_ in .home }, unchanged:{ _ in false }, invoke:{ _,_ in calls += 1; return ["ok":true] })
         check(result == nil && calls == 1, "reject a stale screenshot")
         count += try ChatGPTTests.run()
+        let clientKey = Data(repeating: 7, count: 32).base64EncodedString()
+        let peerKey = Data(repeating: 9, count: 32).base64EncodedString()
+        let config = try LoopbackConfiguration(clientPrivateKey: clientKey, serverPublicKey: peerKey).text
+        check(config.contains("PrivateKey = " + clientKey) && config.contains("PublicKey = " + peerKey), "WireGuard key roles")
+        check(config.contains("AllowedIPs = 10.7.0.1/32") && !config.contains("0.0.0.0/0") && !config.contains("DNS"), "only the local device route")
+        check(config.contains("Endpoint = 127.0.0.1:52677") && config.contains("Address = 10.7.1.1/32"), "on-device peer")
+        check((try? LoopbackConfiguration(clientPrivateKey: clientKey + "\nDNS = 1.1.1.1", serverPublicKey: peerKey)) == nil, "reject configuration injection")
+        check((try? LoopbackConfiguration(clientPrivateKey: "bad-key", serverPublicKey: peerKey)) == nil, "reject malformed configuration key")
         print("Passed \(count) assertions with cell-use, ChatGPT auth and simulated transport")
     }
 }
