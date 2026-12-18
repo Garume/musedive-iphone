@@ -17,6 +17,13 @@ import MuseLoopback
         watches = [device.objectWillChange, loopback.objectWillChange, developer.objectWillChange].map {
             $0.sink { [weak self] in self?.objectWillChange.send() }
         }
+        watches.append(device.$state.dropFirst().sink { [weak self] state in
+            guard let self else { return }
+            if state.isReady { self.message = "画面と入力の準備ができました" }
+            else if case .needsAction = state, md_developer_image_status() < 0 {
+                self.message = "開発者用ファイルの導入が完了しませんでした。通信や iOS との対応を確認して、準備をやり直してください。"
+            }
+        })
         developer.onPrepared = { [weak self] directory in self?.connect(developerDirectory: directory) }
     }
 

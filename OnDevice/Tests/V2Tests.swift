@@ -1,0 +1,78 @@
+import Foundation
+
+@MainActor enum V2Tests {
+    static func run() async throws -> Int {
+        var count = 0
+        func check(_ value: Bool, _ reason: String) { precondition(value, reason); count += 1 }
+        let host = SimulatedHost()
+        let control = LocalController(host)
+        host.deny = true
+        let denied = await control.invoke("phone.type", ["text": "secret-not-for-history"])
+        check(denied["ok"] as? Bool == false && host.events.isEmpty, "denied actions send no events")
+        host.deny = false
+        host.labelsAfterInput = [LocalLabel(text: "2", rect: CGRect(x: 0.2, y: 0.3, width: 0.5, height: 0.1))]
+        let verified = await control.invoke("phone.home", ["expect_text": "2"])
+        check((verified["payload"] as? [String: Any])?["outcome"] as? String == "verified", "new expected visible text verifies the last input")
+        let existing = await control.invoke("phone.home", ["expect_text": "2"])
+        check((existing["payload"] as? [String: Any])?["outcome"] as? String == "sentUnverified", "pre-existing text cannot prove an effect")
+        check(host.outcomes.contains(.verified), "verified result enters the shared journal boundary")
+        let before = host.events.count
+        _ = await control.invoke("phone.home", ["expect_text": true])
+        check(host.events.count == before, "invalid expectations rejected before input")
+        let dangerous = [LocalLabel(text: "削除", rect: CGRect(x: 0, y: 0, width: 1, height: 1))]
+        check(ActionPolicy.review(.tap(x: 0.5, y: 0.5), labels: dangerous) != nil, "delete requires review")
+        check(ActionPolicy.review(.tap(x: 0.5, y: 0.5), labels: []) != nil, "unidentified coordinate requires review")
+        check(ActionPolicy.review(.write("test"), labels: []) != nil, "typing requires review even without OCR")
+        check(ActionPolicy.review(.key("enter"), labels: []) != nil, "submit key requires review")
+        check(ActionPolicy.review(.navigation, labels: dangerous) == nil, "scrolling is not blocked by incidental text")
+        let approved = ApprovalGate()
+        let id = UUID()
+        let pending = Task { await approved.wait(id: id) }
+        while approved.pendingID == nil { await Task.yield() }
+        approved.resolve(id: UUID(), allowed: true)
+        check(approved.pendingID == id, "another action cannot consume approval")
+        approved.resolve(id: id, allowed: true)
+        check(await pending.value, "explicit one-shot approval")
+        approved.resolve(id: id, allowed: true)
+        check(approved.pendingID == nil, "approval cannot be reused")
+        let cancelled = Task { await approved.wait(id: UUID()) }
+        while approved.pendingID == nil { await Task.yield() }
+        cancelled.cancel()
+        check(await cancelled.value == false, "cancellation drains the approval continuation")
+        let instant = Task { await approved.wait(id: UUID()) }
+        instant.cancel()
+        check(await instant.value == false, "pre-cancelled approval never waits")
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("runs.json")
+        let history = try RunHistory(url: file)
+        try history.start(provider: "GPT", model: "fixture")
+        let action = try history.beforeInput(kind: "type")
+        check(history.records[0].actions[0].outcome == .notSent, "write-ahead record exists")
+        let recovered = try RunHistory(url: file)
+        check(recovered.records[0].result == .interrupted && recovered.currentID == nil, "unfinished task is terminal on next launch")
+        check(recovered.records[0].actions[0].outcome == .interrupted, "send/journal crash gap stays uncertain")
+        try history.afterInput(action, outcome: .sentUnverified)
+        try history.finish(.partial)
+        check(history.records[0].result == .partial, "partial result persists")
+        let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+        check(!text.contains("secret-not-for-history") && !text.contains("image") && !text.contains("token"), "journal omits payloads and credentials")
+        let reloaded = try RunHistory(url: file)
+        check(reloaded.records[0].actions[0].outcome == .sentUnverified, "unverified effect is retained")
+        try reloaded.clear()
+        check(try RunHistory(url: file).records.isEmpty, "history deletion persists")
+        try Data("corrupt".utf8).write(to: file)
+        check((try? RunHistory(url: file)) == nil, "corrupt journal blocks startup instead of replaying input")
+        let expiry = Date(timeIntervalSince1970: 1_800_000_000)
+        let profile = try PropertyListSerialization.data(fromPropertyList: ["ExpirationDate": expiry], format: .xml, options: 0)
+        let cms = Data([0x30, 0x82, 0x00]) + profile + Data([0xff, 0x00])
+        check(SigningProfile.expiration(in: cms) == expiry, "CMS-wrapped profile expiration")
+        check(SigningProfile.expiration(in: Data("no plist".utf8)) == nil, "missing expiration is unknown")
+        check(SigningProfile.expiration(in: Data(profile.dropLast(10))) == nil, "truncated profile is unknown")
+        check(RunBudget(seconds: 0).expired && !RunBudget(seconds: 120).expired, "finite app budget is independent of an OS lease")
+        check(try DirectAction.parse(#"{"action":"tap","x":500,"y":250,"expect_text":"2"}"#) == .expecting(.tap(0.5, 0.25), "2"), "GPT expected result is typed")
+        check((try? DirectAction.parse(#"{"action":"done","message":"ok","expect_text":"2"}"#)) == nil, "model completion alone is not verified input")
+        return count
+    }
+}

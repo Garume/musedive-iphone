@@ -38,6 +38,10 @@ struct DirectClient {
     {"action":"home"}, {"action":"back"}, {"action":"wait"},
     {"action":"done","message":"short result in user's language"},
     {"action":"stop","message":"reason in user's language"}.
+    An input action may additionally include "expect_text":"exact short text newly visible after
+    this action" when there is a concrete expected result. Do not invent an expectation merely
+    to mark success. The executor checks it on the resulting screen. It can require the user
+    to return to MuseDive and approve one action before execution.
     Never send, publish, purchase, delete, approve permission prompts, enter secrets, handle
     authentication or change account/security settings. Stop for the person to do those.
     Stop on uncertainty. Verify the result on screen before reporting success.
@@ -155,12 +159,20 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 enum DirectAction: Equatable {
-    case tap(Double, Double), swipe(String), type(String), home, back, wait, finish(String)
+    case tap(Double, Double), swipe(String), type(String), home, back, wait, finish(String), handoff(String)
+    indirect case expecting(DirectAction, String)
 
     static func parse(_ output: String) throws -> Self {
         let error = LocalFailure("操作の形式を確認できなかったため停止しました")
         guard let row = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String:Any],
               let action = row["action"] as? String else { throw error }
+        if let expected = row["expect_text"] {
+            guard let expected = expected as? String, !expected.isEmpty, expected.count <= 200,
+                  ["tap", "swipe", "type", "home", "back"].contains(action) else { throw error }
+            var base = row; base.removeValue(forKey: "expect_text")
+            let data = try JSONSerialization.data(withJSONObject: base)
+            return .expecting(try parse(String(decoding: data, as: UTF8.self)), expected)
+        }
         switch action {
         case "tap" where row.count == 3:
             let x = try LocalInput.number(row["x"]), y = try LocalInput.number(row["y"])
@@ -178,7 +190,7 @@ enum DirectAction: Equatable {
         case "wait" where row.count == 1: return .wait
         case "done", "stop":
             guard row.count == 2, let message = row["message"] as? String else { throw error }
-            return .finish(String(message.prefix(500)))
+            return action == "done" ? .finish(String(message.prefix(500))) : .handoff(String(message.prefix(500)))
         default: throw error
         }
     }
@@ -192,6 +204,8 @@ enum DirectAction: Equatable {
         case .back: "back"
         case .wait: "wait"
         case .finish: "finish"
+        case .handoff: "needs user"
+        case .expecting(let action, _): action.summary
         }
     }
 }
@@ -209,9 +223,19 @@ enum DirectAction: Equatable {
             try Task.checkCancellation()
             let image = try await capture()
             try Task.checkCancellation()
-            let action = try await decide(goal, history, image)
+            let proposed = try await decide(goal, history, image)
+            let action: DirectAction
+            let expected: String?
+            if case .expecting(let base, let text) = proposed { action = base; expected = text }
+            else { action = proposed; expected = nil }
+            func send(_ command: String, _ params: [String: Any]) async -> [String: Any] {
+                var params = params
+                if let expected { params["expect_text"] = expected }
+                return await invoke(command, params)
+            }
             try Task.checkCancellation()
             if case .finish(let answer) = action { return answer }
+            if case .handoff(let reason) = action { throw UserHandoff(reason) }
             if action == .wait {
                 history.append(action.summary)
                 try await Task.sleep(for: .milliseconds(700))
@@ -225,20 +249,22 @@ enum DirectAction: Equatable {
             }
             let response: [String:Any]
             switch action {
-            case .tap(let x, let y): response = await invoke("phone.tap", ["x":x * size.width, "y":y * size.height])
-            case .swipe(let d): response = await invoke("phone.swipe", ["direction":d])
+            case .tap(let x, let y): response = await send("phone.tap", ["x":x * size.width, "y":y * size.height])
+            case .swipe(let d): response = await send("phone.swipe", ["direction":d])
             case .type(let s):
                 guard history.last != action.summary else { throw LocalFailure("文字入力の重複を避けるため停止しました") }
-                response = await invoke("phone.type", ["text":s])
-            case .home: response = await invoke("phone.home", [:])
-            case .back: response = await invoke("phone.back", [:])
-            case .wait, .finish: throw LocalFailure("操作を中止しました")
+                response = await send("phone.type", ["text":s])
+            case .home: response = await send("phone.home", [:])
+            case .back: response = await send("phone.back", [:])
+            case .wait, .finish, .handoff, .expecting: throw LocalFailure("操作を中止しました")
             }
             guard response["ok"] as? Bool == true else {
-                throw LocalFailure(response["error"] as? String ?? "入力の結果を確認できませんでした")
+                let reason = response["error"] as? String ?? "入力の結果を確認できませんでした"
+                if response["code"] as? String == "needs_user" { throw UserHandoff(reason) }
+                throw LocalFailure(reason)
             }
             history.append(action.summary)
         }
-        return "AI の呼び出しが上限の \(limit) 回に達したため停止しました。結果を画面で確認してください。"
+        throw UserHandoff("AI の呼び出しが上限の \(limit) 回に達したため停止しました。結果を画面で確認してください。")
     }
 }

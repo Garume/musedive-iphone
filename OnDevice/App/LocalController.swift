@@ -23,6 +23,7 @@ enum LocalEvent: Equatable {
     var size: LocalInput { get }
     var clipboard: Bool { get }
     func authorize(_ intent: ActionIntent, for context: LocalContext) async throws
+    func inputUncertain(for context: LocalContext)
     func beforeInput(_ intent: ActionIntent) throws -> UUID
     func afterInput(_ id: UUID, outcome: ActionOutcome) throws
     func emit(_ event: LocalEvent, for context: LocalContext) async throws
@@ -41,31 +42,45 @@ enum LocalEvent: Equatable {
         let ticket = gate.reserve(limit: .seconds(3))
         guard await gate.enter(ticket) else { return ["ok": false, "error": "Busy or disconnected"] }
         defer { gate.leave() }
+        let run = ActionExecutor(host: host, token: token, deadline: .now + .seconds(110))
         do {
-            let run = LocalRun(host: host, token: token, deadline: .now + .seconds(110))
             let parsed = try ActionCommand.parse(command, p, size: host.size, clipboard: host.clipboard)
-            let result = try await run.execute(parsed)
+            let expected = p["expect_text"] as? String
+            if p["expect_text"] != nil && (expected == nil || expected!.isEmpty || expected!.count > 200) {
+                throw LocalFailure("Invalid expected text")
+            }
+            let result = try await run.execute(parsed, expected: expected)
             try run.check()
             return ["ok": true, "payload": result]
         } catch {
-            let detail = (error as? LocalFailure)?.message ?? "Control interrupted or delivery uncertain"
-            return ["ok": false, "error": detail + ". Inspect the screen before retrying."]
+            if run.sentInput { host.inputUncertain(for: token) }
+            let detail = (error as? UserHandoff)?.message ?? (error as? LocalFailure)?.message ?? "Control interrupted or delivery uncertain"
+            return ["ok": false, "code": error is UserHandoff ? "needs_user" : "interrupted",
+                    "outcome": run.sentInput ? "interrupted" : "notSent",
+                    "error": detail + ". Inspect the screen before retrying."]
         }
     }
 }
 
-@MainActor private struct LocalRun {
+@MainActor private final class ActionExecutor {
     typealias JSON = [String: Any]
     let host: any LocalHost
     let token: LocalContext
     let deadline: ContinuousClock.Instant
+    private var sentIDs: [UUID] = []
+    var sentInput: Bool { !sentIDs.isEmpty }
+    init(host: any LocalHost, token: LocalContext, deadline: ContinuousClock.Instant) {
+        self.host = host; self.token = token; self.deadline = deadline
+    }
 
     var valid: Bool { host.context == token && !Task.isCancelled && ContinuousClock.now < deadline }
     func check() throws {
         guard valid else { throw LocalFailure("Session, screen or deadline changed") }
     }
 
-    func execute(_ command: ActionCommand) async throws -> JSON {
+    func execute(_ command: ActionCommand, expected: String?) async throws -> JSON {
+        try check()
+        let before = expected == nil ? [] : try await host.read(after: nil, image: false, ocr: true, for: token).0
         try check()
         switch command {
         case .health:
@@ -82,11 +97,7 @@ enum LocalEvent: Equatable {
             return data
         case .tap(let requested, let twice):
             let target = try await target(requested)
-            try await deliver(target)
-            if twice {
-                try await Task.sleep(for: .milliseconds(90))
-                try await deliver(target)
-            }
+            try await deliver(target, count: twice ? 2 : 1)
         case .swipe(let action): try await deliver(action)
         case .home: try await send(.home)
         case .back: try await back()
@@ -106,7 +117,7 @@ enum LocalEvent: Equatable {
                 case .back: try await back()
                 case .scroll(let direction): try await deliver(host.size.swipe(["direction": direction.rawValue]))
                 case .wait(let seconds): try await Task.sleep(for: .seconds(seconds))
-                case .type(let text): try await type(LocalInput.text(text, clipboard: false))
+                case .type(let text): try await type(LocalInput.text(text, clipboard: host.clipboard))
                 case .enter: try await send(.enter)
                 }
                 try await settle()
@@ -116,7 +127,15 @@ enum LocalEvent: Equatable {
         let (labels, _) = try await host.read(after: nil, image: false, ocr: true, for: token)
         var result = payload(labels)
         result["accepted"] = true
-        result["outcome"] = ActionOutcome.sentUnverified.rawValue
+        var outcome = ActionOutcome.sentUnverified
+        if let expected, let id = sentIDs.last,
+           !before.contains(where: { LocalInput.fold($0.text) == LocalInput.fold(expected) }),
+           labels.filter({ LocalInput.fold($0.text) == LocalInput.fold(expected) }).count == 1 {
+            outcome = .verified
+            try host.afterInput(id, outcome: .verified)
+            result["verified_text"] = expected
+        }
+        result["outcome"] = outcome.rawValue
         if case .type = command { result["committed"] = false }
         return result
     }
@@ -158,6 +177,7 @@ enum LocalEvent: Equatable {
         try await host.authorize(intent, for: token)
         try check()
         let id = try host.beforeInput(intent)
+        sentIDs.append(id)
         do {
             try await host.emit(event, for: token)
             try await settle()
@@ -168,21 +188,25 @@ enum LocalEvent: Equatable {
         }
     }
 
-    func deliver(_ action: PhoneAction) async throws {
+    func deliver(_ action: PhoneAction, count: Int = 1) async throws {
         try check()
         let intent: ActionIntent
         switch action {
-        case .tap(let x, let y): intent = .tap(x: x, y: y)
+        case .tap(let x, let y): intent = .tap(x: x, y: y, count: count)
         case .typeText(let text): intent = .write(text)
         default: intent = .navigation
         }
         try await host.authorize(intent, for: token)
         try check()
         let id = try host.beforeInput(intent)
+        sentIDs.append(id)
         do {
-            try await PhoneInputDelivery.deliver(action, contextIsValid: { valid }, send: { event in
-                try await host.emit(.input(event), for: token)
-            })
+            for index in 0..<count {
+                if index > 0 { try await Task.sleep(for: .milliseconds(90)) }
+                try await PhoneInputDelivery.deliver(action, contextIsValid: { self.valid }, send: { event in
+                    try await self.host.emit(.input(event), for: self.token)
+                })
+            }
             try await settle()
             try host.afterInput(id, outcome: .sentUnverified)
         } catch {
@@ -192,9 +216,28 @@ enum LocalEvent: Equatable {
     }
 
     func type(_ text: LocalInput.Text) async throws {
-        switch text {
-        case .keys(let chunks): for chunk in chunks { try await deliver(.typeText(chunk)) }
-        case .paste(let s): try await send(.paste(s))
+        let value: String
+        switch text { case .keys(let chunks): value = chunks.joined(); case .paste(let string): value = string }
+        let intent = ActionIntent.write(value)
+        try await host.authorize(intent, for: token)
+        try check()
+        let id = try host.beforeInput(intent)
+        sentIDs.append(id)
+        do {
+            switch text {
+            case .keys(let chunks):
+                for chunk in chunks {
+                    try await PhoneInputDelivery.deliver(.typeText(chunk), contextIsValid: { self.valid }, send: { event in
+                        try await self.host.emit(.input(event), for: self.token)
+                    })
+                }
+            case .paste(let value): try await host.emit(.paste(value), for: token)
+            }
+            try await settle()
+            try host.afterInput(id, outcome: .sentUnverified)
+        } catch {
+            try? host.afterInput(id, outcome: .interrupted)
+            throw error
         }
     }
 

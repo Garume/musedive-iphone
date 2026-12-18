@@ -85,6 +85,9 @@ targets:
       - path: ../../Sources/Device/MuseBridge+CallProbe.swift
       - path: ../../Sources/Device/MuseBridge+Voice.swift
       - path: ../../Sources/Device/VoiceIO.swift
+      - path: ../loopback/Loopback-Licenses
+        buildPhase: resources
+        type: folder
       - path: THIRD_PARTY_NOTICES.md
         buildPhase: resources
       - path: LICENSE
@@ -130,6 +133,7 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) CELL_USE"
         SWIFT_VERSION: "5.0"
         SWIFT_STRICT_CONCURRENCY: minimal
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(PROJECT_DIR)/../../OnDevice/Loopback/include"
         PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID)
         DEVELOPMENT_TEAM: $(PROBE_TEAM)
         CODE_SIGN_STYLE: Automatic

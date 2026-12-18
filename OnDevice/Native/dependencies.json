@@ -1,6 +1,6 @@
 {
   "revision": "1fcdfb0a6799b62f05625d0cbb359bec57256b94",
-  "patchSHA256": "f852aff6e9d243292a19300f92ef5c31da508ed0c129ba4382d2b0d7f53ed191",
+  "patchSHA256": "b9b3059c386396cc1a3f845e63a667f2dfb8b41f4655a90046b2e0d827eb13ef",
   "files": {
     "BuildSupport/bootstrap_idevice.py": "77a988083ff7026072295ee096fb6c0ffda7a0ff509eede613630e602a1f6569",
     "Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift": "00e101a2f81cef7971c44cd85110d59db1b04fdca398ef95b23fbdc9bed4a58e",
@@ -12,8 +12,8 @@
     "Rust/DeviceHubFFI/src/lib.rs": "a6af7167f5f4507ac8a2c1d65da7e91a5eab526451cdff9c50daa13e68f0fd51",
     "Rust/DeviceHubFFI/src/model.rs": "24db62e53b09aba9b66ad986264d7ef2d8f3c5b69c62dc9e2c93e0bb191e275d",
     "Rust/DeviceHubFFI/src/musedive_ddi_catalog.json": "f3727352337d2bc13b3f309973cdbdb2a83d8545b8bf0d146e94c9803d1a7891",
-    "Rust/DeviceHubFFI/src/musedive_developer_services.rs": "818ee83cf25b7963ca6aeb796af6f432ccb8eaf8270b237df29378dbf6c1d6cb",
-    "Rust/DeviceHubFFI/src/protocol.rs": "e0e4081ae8ee7ee32e884deee54915fe675612d0e27a93ad02f21d33b662fdd1",
+    "Rust/DeviceHubFFI/src/musedive_developer_services.rs": "8f9dd8fc2acfc43480731cbd6468dc102621d2a1f3156a9d5bbd1716b9389305",
+    "Rust/DeviceHubFFI/src/protocol.rs": "837f4e6fed1a5aeb40973fd487974080a04e7eefaf5858831f12816a5206c76a",
     "Rust/DeviceHubFFI/src/session.rs": "ac3710df50f960ea153085b5d9081d0927556ebe20b2df330b8886df2c0801cc",
     "Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift": "58a4efea8fee66e3c44dac864793cb2fc1db63918bbf8dde20178dea132607de",
     "Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift": "eba53d68cff124b4f0432b70db16f7f8e47d03b68b763c57c1d68e64ce05f571",

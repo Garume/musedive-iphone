@@ -404,10 +404,10 @@ index 0000000..a283cfd
 +}
 diff --git a/Rust/DeviceHubFFI/src/musedive_developer_services.rs b/Rust/DeviceHubFFI/src/musedive_developer_services.rs
 new file mode 100644
-index 0000000..ea4cf64
+index 0000000..5b7962f
 --- /dev/null
 +++ b/Rust/DeviceHubFFI/src/musedive_developer_services.rs
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,128 @@
 +//! App-owned, explicit, one-shot DDI installation on the existing authenticated tunnel.
 +use std::{ffi::{c_char, CStr}, path::PathBuf, sync::{Mutex, atomic::{AtomicI32, Ordering}}, time::Duration};
 +use idevice::{provider::RsdProvider, rsd::RsdHandshake, services::cryptexd::{self, Cryptex1Assets}};
@@ -432,6 +432,7 @@ index 0000000..ea4cf64
 +    1
 +}
 +
++/// Returns the current preparation phase without exposing device identifiers.
 +#[unsafe(no_mangle)]
 +pub extern "C" fn md_developer_image_status() -> i32 { STATUS.load(Ordering::Acquire) }
 +
@@ -450,26 +451,30 @@ index 0000000..ea4cf64
 +        if entry.name.contains('/') || entry.name.contains("..") {
 +            return Err(failure("ddi_catalog_invalid", "Invalid DDI path."));
 +        }
-+        let file = path.join(&entry.name);
-+        let metadata = std::fs::symlink_metadata(&file)
-+            .map_err(|_| failure("ddi_files_missing", "Download the developer files again."))?;
-+        if !metadata.is_file() || metadata.len() != entry.size {
-+            return Err(failure("ddi_files_invalid", "Developer file size differs from the catalog."));
-+        }
-+        let mut source = std::fs::File::open(file)
-+            .map_err(|_| failure("ddi_files_missing", "Cannot read a developer file."))?;
-+        let mut hash = Sha256::new();
-+        std::io::copy(&mut source, &mut hash)
-+            .map_err(|_| failure("ddi_files_invalid", "Cannot verify a developer file."))?;
-+        if format!("{:x}", hash.finalize()) != entry.sha256 {
-+            return Err(failure("ddi_files_invalid", "Developer file digest differs from the catalog."));
-+        }
++        verify_file(&path.join(&entry.name), entry.size, &entry.sha256)?;
 +    }
 +    Ok(path)
 +}
 +
++fn verify_file(file: &std::path::Path, size: u64, digest: &str) -> Result<(), PublicFailure> {
++    let metadata = std::fs::symlink_metadata(file)
++        .map_err(|_| failure("ddi_files_missing", "Download the developer files again."))?;
++    if !metadata.is_file() || metadata.len() != size {
++        return Err(failure("ddi_files_invalid", "Developer file size differs from the catalog."));
++    }
++    let mut source = std::fs::File::open(file)
++        .map_err(|_| failure("ddi_files_missing", "Cannot read a developer file."))?;
++    let mut hash = Sha256::new();
++    std::io::copy(&mut source, &mut hash)
++        .map_err(|_| failure("ddi_files_invalid", "Cannot verify a developer file."))?;
++    if format!("{:x}", hash.finalize()) != digest {
++        return Err(failure("ddi_files_invalid", "Developer file digest differs from the catalog."));
++    }
++    Ok(())
++}
++
 +pub(crate) async fn install(provider: &mut impl RsdProvider, handshake: &mut RsdHandshake,
-+                           directory: PathBuf, mut cancel: tokio::sync::watch::Receiver<bool>) -> Result<(), PublicFailure> {
++                           directory: PathBuf, product_type: &str, mut cancel: tokio::sync::watch::Receiver<bool>) -> Result<(), PublicFailure> {
 +    STATUS.store(2, Ordering::Release);
 +    let result = tokio::select! {
 +        biased;
@@ -477,6 +482,11 @@ index 0000000..ea4cf64
 +        result = tokio::time::timeout(Duration::from_secs(240), async {
 +            let path = tokio::task::spawn_blocking(move || verified_assets(directory)).await
 +                .map_err(|_| failure("ddi_files_invalid", "Developer file verification failed."))??;
++            let manifest = plist::Value::from_file(path.join("BuildManifest.plist"))
++                .map_err(|_| failure("ddi_manifest_invalid", "The developer manifest is invalid."))?;
++            let supported = manifest.as_dictionary().and_then(|m| m.get("SupportedProductTypes"))
++                .and_then(|v| v.as_array()).is_some_and(|values| values.iter().any(|v| v.as_string() == Some(product_type)));
++            if !supported { return Err(failure("ddi_device_unsupported", "This iPhone model is not in the developer image manifest.")); }
 +            let assets = Cryptex1Assets::load(path).await
 +                .map_err(|_| failure("ddi_manifest_invalid", "The developer manifest is incompatible."))?;
 +            cryptexd::install_ddi(provider, handshake, &assets).await
@@ -487,8 +497,47 @@ index 0000000..ea4cf64
 +    STATUS.store(if result.is_ok() { 3 } else { -1 }, Ordering::Release);
 +    result
 +}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn incomplete_tampered_and_symlinked_files_are_rejected() {
++        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
++        std::fs::create_dir(&dir).unwrap();
++        let file = dir.join("image");
++        let hash = format!("{:x}", Sha256::digest(b"abc"));
++        assert!(verify_file(&file, 3, &hash).is_err());
++        std::fs::write(&file, b"ab").unwrap();
++        assert!(verify_file(&file, 3, &hash).is_err());
++        std::fs::write(&file, b"abd").unwrap();
++        assert!(verify_file(&file, 3, &hash).is_err());
++        std::fs::write(&file, b"abc").unwrap();
++        assert!(verify_file(&file, 3, &hash).is_ok());
++        #[cfg(unix)] {
++            let link = dir.join("link");
++            std::os::unix::fs::symlink(&file, &link).unwrap();
++            assert!(verify_file(&link, 3, &hash).is_err());
++        }
++        assert!(verified_assets(dir.clone()).is_err());
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn preparation_permission_is_one_shot_and_can_be_revoked() {
++        let path = std::ffi::CString::new(std::env::temp_dir().to_str().unwrap()).unwrap();
++        unsafe { assert_eq!(md_developer_image_set_directory(path.as_ptr()), 1); }
++        assert!(take_directory().is_some());
++        assert!(take_directory().is_none());
++        unsafe {
++            assert_eq!(md_developer_image_set_directory(path.as_ptr()), 1);
++            assert_eq!(md_developer_image_set_directory(std::ptr::null()), 1);
++        }
++        assert!(take_directory().is_none());
++    }
++}
 diff --git a/Rust/DeviceHubFFI/src/protocol.rs b/Rust/DeviceHubFFI/src/protocol.rs
-index 62f4d7c..fd85630 100644
+index 62f4d7c..f2a1e83 100644
 --- a/Rust/DeviceHubFFI/src/protocol.rs
 +++ b/Rust/DeviceHubFFI/src/protocol.rs
 @@ -227,6 +227,10 @@ async fn run_remote(
@@ -522,7 +571,7 @@ index 62f4d7c..fd85630 100644
 +            let cancel = cancellation.clone().ok_or_else(|| PublicFailure::new(
 +                "ddi_invalid_state", "developer_readiness", false, "Missing preparation cancellation."))?;
 +            crate::musedive_developer_services::install(&mut adapter, &mut handshake,
-+                ddi_directory.unwrap(), cancel).await?;
++                ddi_directory.unwrap(), &operation.target.product_type, cancel).await?;
 +            // The old service table predates installation; never reuse it for input.
 +            drop(handshake);
 +            let stream = stage(RSD_TIMEOUT, developer_image_connection_failed(), adapter.connect(rsd_port)).await?;

@@ -219,7 +219,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         let allowed = await approvals.wait(id: request.id)
         guard allowed, grant == token.grant, window.active, !Task.isCancelled else {
             approval = nil
-            throw LocalFailure("操作が許可されなかったため停止しました")
+            throw UserHandoff("操作が許可されなかったため停止しました")
         }
         message = "対象アプリに戻ってください。画面を確認してから一回だけ実行します。"
         while UIApplication.shared.applicationState != .background {
@@ -232,8 +232,12 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         let (_, current) = try await read(after: Date(), image: true, ocr: false, for: token)
         approval = nil
         // Exact image match is deliberately conservative. Approval is not reusable on another screen.
-        guard current == image else { throw LocalFailure("承認前と画面が変わったため実行しませんでした。もう一度依頼してください。") }
+        guard current == image else { throw UserHandoff("承認前と画面が変わったため実行しませんでした。もう一度依頼してください。") }
     }
+
+    func inputUncertain(for token: LocalContext) {
+        guard grant == token.grant else { return }
+        stop("入力の到達を確認できないため停止しました。画面を確認してから再開してください。", result: .interrupted) }
 
     func beforeInput(_ intent: ActionIntent) throws -> UUID {
         guard busy, let history else { throw LocalFailure("操作が停止しています") }
@@ -243,7 +247,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
     func afterInput(_ id: UUID, outcome: ActionOutcome) throws {
         try history?.afterInput(id, outcome: outcome)
         records = history?.records ?? []
-        if outcome == .sentUnverified || outcome == .verified { completedActions += 1 }
+        completedActions = history?.records.first?.actions.filter { $0.outcome == .sentUnverified || $0.outcome == .verified }.count ?? 0
         window.report(completed: completedActions, subtitle: "操作の結果を確認中")
     }
 
@@ -295,7 +299,8 @@ final class TaskCoordinator: ObservableObject, LocalHost {
                 }
             } catch {
                 if self.grant == id {
-                    self.stop((error as? LocalFailure)?.message ?? "AI との通信または応答の確認に失敗しました")
+                    self.stop((error as? UserHandoff)?.message ?? (error as? LocalFailure)?.message ?? "AI との通信または応答の確認に失敗しました",
+                              result: error is UserHandoff ? .needsUser : .failed)
                 }
             }
         }
@@ -331,13 +336,14 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         approvals.cancel()
         approval = nil
         window.finish(success: result == .completed)
-        do { try history?.finish(result) } catch { message = "終了結果を保存できませんでした" }
+        var finalMessage = reason
+        do { try history?.finish(result) } catch { finalMessage += "（終了結果を保存できませんでした）" }
         records = history?.records ?? []
         voice?.cancel()
         voice = nil
         busy = false
         remaining = 0
-        message = reason
+        message = finalMessage
     }
 
     func stop(_ reason: String = "停止しました", result: TaskResult = .cancelled) {

@@ -29,12 +29,28 @@ jobs:
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           xcodebuild -version
+      - uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: |
+            .build/loopback/cargo
+            OnDevice/Native/target
+            ~/.cargo/registry
+          key: native-${{ runner.os }}-${{ runner.arch }}-1.95-${{ hashFiles('OnDevice/Native/Cargo.lock', 'OnDevice/Native/*.patch', 'OnDevice/Loopback/src/**') }}
       - run: bash OnDevice/test.sh
       - name: Test native lifecycle and WireGuard
         run: |
           rustup toolchain install 1.95.0 --profile minimal
           cargo +1.95.0 test --locked --manifest-path OnDevice/Native/Cargo.toml -p musedive-loopback -p device-hub-ffi
       - run: bash OnDevice/build.sh check
+      - uses: actions/cache/save@v4
+        if: always() && steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            .build/loopback/cargo
+            OnDevice/Native/target
+            ~/.cargo/registry
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - name: Package unsigned device build
         run: |
           mkdir -p build/Payload
