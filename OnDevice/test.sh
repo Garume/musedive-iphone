@@ -12,5 +12,5 @@ python3 OnDevice/Native/bootstrap.py
 swiftc -emit-module -emit-module-path "$out/DeviceHubCore.swiftmodule" -emit-library -static -module-name DeviceHubCore \
     .build/cell-use/.build/devicehub/Packages/DeviceHubKit/Sources/DeviceHubCore/*.swift -o "$out/libDeviceHubCore.a"
 swiftc -I "$out" -L "$out" -lCellUse -lDeviceHubCore Sources/Core/{CommandGate,PilotPlan}.swift \
-    OnDevice/App/{LocalController,LocalTools,NativeInput,DirectAgent,ChatGPTProtocol,ChatGPTSignature,LoopbackConfiguration,RunHistory,ActionPolicy,ActionCommand}.swift OnDevice/Tests/{Driver,ChatGPTTests,V2Tests}.swift -o "$out/driver"
+    OnDevice/App/{LocalController,LocalTools,NativeInput,DirectAgent,ChatGPTProtocol,ChatGPTSignature,LoopbackConfiguration,RunHistory,ActionPolicy,ActionCommand,DeveloperPreparationDiagnostic}.swift OnDevice/Tests/{Driver,ChatGPTTests,V2Tests}.swift -o "$out/driver"
 "$out/driver"

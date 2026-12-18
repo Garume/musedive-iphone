@@ -9,6 +9,7 @@ import MuseLoopback
     let developer = DeveloperServices()
     @Published private(set) var message = ""
     @Published private(set) var preparing = false
+    @Published private(set) var developerPreparationFailed = false
     private var task: Task<Void, Never>?
     private var generation = UUID()
     private var installingDeveloperFiles = false
@@ -23,14 +24,22 @@ import MuseLoopback
             if state.isReady {
                 self.message = "画面と入力の準備ができました"
                 self.installingDeveloperFiles = false
+                self.developerPreparationFailed = false
             } else if case .needsAction = state, self.installingDeveloperFiles {
+                self.developerPreparationFailed = true
+                self.installingDeveloperFiles = false
+                let diagnostic = DeveloperPreparationDiagnostic(rawValue: md_developer_image_diagnostic())
                 switch md_developer_image_status() {
                 case 1: self.message = "ファイルは取得済みですが、導入処理を開始する前に接続が終了しました。"
                 case 2: self.message = "ファイルの導入中に接続が終了しました。準備は完了していません。"
                 case 3: self.message = "ファイルの導入は完了しましたが、画面と入力の接続を確認できませんでした。"
-                default: self.message = "開発者用ファイルの導入が完了しませんでした。通信や iOS との対応を確認してください。"
+                default: self.message = diagnostic.failureMessage
                 }
             }
+        })
+        watches.append(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            guard let self, self.installingDeveloperFiles, md_developer_image_status() == 2 else { return }
+            self.message = DeveloperPreparationDiagnostic(rawValue: md_developer_image_diagnostic()).progressMessage
         })
         developer.onPrepared = { [weak self] directory in self?.connect(developerDirectory: directory) }
     }
@@ -39,6 +48,7 @@ import MuseLoopback
         guard device.state != .stopping, !preparing, !developer.downloading else { return }
         task?.cancel()
         message = ""
+        developerPreparationFailed = false
         installingDeveloperFiles = developerDirectory != nil
         let id = UUID(); generation = id; preparing = true
         device.state = .startingTunnel
@@ -66,6 +76,7 @@ import MuseLoopback
 
     func stop(_ reason: String = "接続を停止しました") {
         message = reason
+        developerPreparationFailed = false
         installingDeveloperFiles = false
         task?.cancel(); task = nil; developer.cancel(); loopback.cancelCheck()
         let id = UUID(); generation = id; preparing = false

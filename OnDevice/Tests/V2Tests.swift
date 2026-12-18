@@ -4,6 +4,14 @@ import Foundation
     static func run() async throws -> Int {
         var count = 0
         func check(_ value: Bool, _ reason: String) { precondition(value, reason); count += 1 }
+        let signing = DeveloperPreparationDiagnostic(rawValue: 6 | (12 << 8))
+        check(signing.failureMessage.contains("Apple からの署名の取得"), "signing failure preserves its operation")
+        check(signing.failureMessage.contains("D6-E12-S0-O0"), "numeric diagnostic is stable")
+        let transfer = DeveloperPreparationDiagnostic(rawValue: 8 | (1 << 8) | (54 << 32))
+        check(transfer.failureMessage.contains("iPhone への転送・導入"), "transfer failure is distinct from signing")
+        check(transfer.osCode == 54, "OS error survives the C boundary")
+        let verification = DeveloperPreparationDiagnostic(rawValue: 9 | (109 << 8))
+        check(verification.failureMessage.contains("導入結果の確認") && verification.failureMessage.contains("制限時間"), "verification timeout is not reported as transfer failure")
         let host = SimulatedHost()
         let control = LocalController(host)
         host.deny = true

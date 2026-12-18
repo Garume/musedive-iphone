@@ -190,6 +190,34 @@ index d8301a7..8428039 100644
              fail(
                  token: token,
                  error: mediaSystemError(
+diff --git a/Packages/DeviceHubKit/Sources/DeviceHubTransport/DeviceHubClientLive+Mapping.swift b/Packages/DeviceHubKit/Sources/DeviceHubTransport/DeviceHubClientLive+Mapping.swift
+index 7a42c84..2ec01b7 100644
+--- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/DeviceHubClientLive+Mapping.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/DeviceHubClientLive+Mapping.swift
+@@ -55,7 +55,9 @@ func mapNativeFailure(
+         .peerAuthenticationFailed
+     case "developer_mode_disabled":
+         .developerModeDisabled
+-    case "developer_image_unavailable":
++    case "developer_image_unavailable", "ddi_cancelled", "ddi_catalog_invalid",
++         "ddi_files_invalid", "ddi_files_missing", "ddi_manifest_invalid",
++         "ddi_device_unsupported", "ddi_install_failed", "ddi_timeout":
+         .developerImageUnavailable
+     case "developer_image_incompatible":
+         .developerImageIncompatible
+diff --git a/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift b/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift
+index d6df06c..95f8f1c 100644
+--- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift
+@@ -132,6 +132,8 @@ public struct NativeSessionFailure:
+     }
+ 
+     private static let allowedCodes: Set<String> = [
++        "ddi_cancelled", "ddi_catalog_invalid", "ddi_files_invalid", "ddi_files_missing",
++        "ddi_manifest_invalid", "ddi_device_unsupported", "ddi_install_failed", "ddi_timeout",
+         "bonjour_authentication_failed",
+         "control_channel_closed",
+         "control_queue_unavailable",
 diff --git a/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionMediaOperation.swift b/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionMediaOperation.swift
 index f24ee0d..5942344 100644
 --- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionMediaOperation.swift
@@ -310,7 +338,7 @@ index 3ecebbc..53bccd9 100644
  
  /// Result of configuring the caller-owned video receiver.
 diff --git a/Rust/DeviceHubFFI/src/lib.rs b/Rust/DeviceHubFFI/src/lib.rs
-index a136518..4dbb229 100644
+index a136518..af70d08 100644
 --- a/Rust/DeviceHubFFI/src/lib.rs
 +++ b/Rust/DeviceHubFFI/src/lib.rs
 @@ -32,6 +32,8 @@ mod abi;
@@ -318,7 +346,7 @@ index a136518..4dbb229 100644
  mod png;
  mod protocol;
 +mod musedive_developer_services;
-+pub use musedive_developer_services::{md_developer_image_set_directory, md_developer_image_status};
++pub use musedive_developer_services::{md_developer_image_set_directory, md_developer_image_status, md_developer_image_diagnostic};
  mod session;
  
  use std::{
@@ -404,20 +432,84 @@ index 0000000..a283cfd
 +}
 diff --git a/Rust/DeviceHubFFI/src/musedive_developer_services.rs b/Rust/DeviceHubFFI/src/musedive_developer_services.rs
 new file mode 100644
-index 0000000..0c8a1c2
+index 0000000..232ec6d
 --- /dev/null
 +++ b/Rust/DeviceHubFFI/src/musedive_developer_services.rs
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,225 @@
 +//! App-owned, explicit, one-shot DDI installation on the existing authenticated tunnel.
-+use std::{ffi::{c_char, CStr}, path::PathBuf, sync::{Mutex, atomic::{AtomicI32, Ordering}}, time::Duration};
-+use idevice::{provider::RsdProvider, rsd::RsdHandshake, services::cryptexd::{self, Cryptex1Assets}};
++use std::{ffi::{c_char, CStr}, path::PathBuf, sync::{Mutex, atomic::{AtomicI32, AtomicU64, Ordering}}, time::Duration};
++use idevice::{provider::RsdProvider, rsd::RsdHandshake, services::cryptexd::{self, Cryptex1Assets, CryptexdClient, CryptexInstallRequest, CryptexdError}};
 +use sha2::{Digest, Sha256};
++use idevice::{IdeviceError, ReadWrite, RsdService};
 +use crate::session::PublicFailure;
 +use crate::model::RemoteMode;
 +
 +static DIRECTORY: Mutex<Option<PathBuf>> = Mutex::new(None);
 +// 0: idle, 1: armed, 2: checking/installing, 3: mounted, -1: failed.
 +static STATUS: AtomicI32 = AtomicI32::new(0);
++// Numeric fields only: stage:u8, error category:u8, subcode:u16, OS error:u16.
++// Never store protocol replies, paths, tickets, device identifiers or credentials.
++struct PreparationProgress(AtomicU64);
++static PROGRESS: PreparationProgress = PreparationProgress(AtomicU64::new(0));
++
++impl PreparationProgress {
++    fn begin(&self, stage: u8) { self.0.store(u64::from(stage), Ordering::Release); }
++    fn fail(&self, error: &IdeviceError) {
++        let stage = self.0.load(Ordering::Acquire) & 255;
++        let os = match error { IdeviceError::Socket(e) => e.raw_os_error().unwrap_or(0), _ => 0 };
++        self.0.store(stage | ((error.code() as u64 & 255) << 8)
++            | ((error.sub_code() as u64 & 65535) << 16)
++            | ((os as u64 & 65535) << 32), Ordering::Release);
++    }
++    async fn step<T>(&self, stage: u8,
++        future: impl std::future::Future<Output = Result<T, IdeviceError>>
++    ) -> Result<T, PublicFailure> {
++        self.begin(stage);
++        future.await.map_err(|error| {
++            self.fail(&error);
++            failure("ddi_install_failed", "Developer preparation failed; see the local stage and numeric error.")
++        })
++    }
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn md_developer_image_diagnostic() -> u64 { PROGRESS.0.load(Ordering::Acquire) }
++
++// Same personalization/install protocol as MIT idevice's cryptexd::install_ddi,
++// with a stage boundary around each operation so failures survive UI teardown.
++async fn install_assets(provider: &mut impl RsdProvider, handshake: &mut RsdHandshake,
++                        assets: &Cryptex1Assets) -> Result<(), PublicFailure> {
++    let chip = PROGRESS.step(3, async {
++        CryptexdClient::<Box<dyn ReadWrite>>::connect_rsd(provider, handshake).await?
++            .read_personalization_identifiers().await
++    }).await?;
++    let nonce = PROGRESS.step(4, async {
++        CryptexdClient::<Box<dyn ReadWrite>>::connect_rsd(provider, handshake).await?
++            .cryptex_nonce(assets.nonce_domain()?).await
++    }).await?;
++    let request = PROGRESS.step(5, async {
++        let mut request = idevice::tss::TSSRequest::new();
++        request.add_cryptex1_tags(&assets.build_identity, &chip, &nonce)?;
++        Ok(request)
++    }).await?;
++    let response = PROGRESS.step(6, request.send()).await?;
++    let im4m = PROGRESS.step(7, async {
++        response.as_dictionary()
++            .and_then(|r| r.get("Cryptex1,Ticket").or_else(|| r.get("ApImg4Ticket")))
++            .and_then(|v| v.as_data()).filter(|data| !data.is_empty())
++            .map(|data| data.to_vec())
++            .ok_or_else(|| IdeviceError::Cryptexd(CryptexdError::MissingField("Cryptex1,Ticket")))
++    }).await?;
++    PROGRESS.step(8, async {
++        CryptexdClient::<Box<dyn ReadWrite>>::connect_rsd(provider, handshake).await?
++            .install(CryptexInstallRequest::new(assets.image.clone(), assets.trustcache.clone(),
++                im4m, assets.info.clone(), assets.volumehash.clone(), assets.cryptex1_properties()?)).await
++    }).await?;
++    PROGRESS.step(9, async {
++        cryptexd::installed_ddi(provider, handshake).await?
++            .ok_or(IdeviceError::ImageNotMounted).map(|_| ())
++    }).await
++}
 +
 +/// The caller must own a NUL-terminated UTF-8 path for the duration of this call.
 +/// A null path disarms the next connection. No path is persisted or logged.
@@ -430,6 +522,7 @@ index 0000000..0c8a1c2
 +    if !path.is_absolute() || !path.is_dir() { return 0; }
 +    *slot = Some(path);
 +    STATUS.store(1, Ordering::Release);
++    PROGRESS.begin(0);
 +    1
 +}
 +
@@ -482,23 +575,29 @@ index 0000000..0c8a1c2
 +pub(crate) async fn install(provider: &mut impl RsdProvider, handshake: &mut RsdHandshake,
 +                           directory: PathBuf, product_type: &str, mut cancel: tokio::sync::watch::Receiver<bool>) -> Result<(), PublicFailure> {
 +    STATUS.store(2, Ordering::Release);
++    PROGRESS.begin(1);
 +    let result = tokio::select! {
 +        biased;
-+        _ = cancel.changed() => Err(failure("ddi_cancelled", "Developer image preparation was cancelled.")),
++        _ = cancel.changed() => {
++            PROGRESS.fail(&IdeviceError::CanceledByUser);
++            Err(failure("ddi_cancelled", "Developer image preparation was cancelled."))
++        },
 +        result = tokio::time::timeout(Duration::from_secs(240), async {
 +            let path = tokio::task::spawn_blocking(move || verified_assets(directory)).await
 +                .map_err(|_| failure("ddi_files_invalid", "Developer file verification failed."))??;
++            PROGRESS.begin(2);
 +            let manifest = plist::Value::from_file(path.join("BuildManifest.plist"))
 +                .map_err(|_| failure("ddi_manifest_invalid", "The developer manifest is invalid."))?;
 +            let supported = manifest.as_dictionary().and_then(|m| m.get("SupportedProductTypes"))
 +                .and_then(|v| v.as_array()).is_some_and(|values| values.iter().any(|v| v.as_string() == Some(product_type)));
 +            if !supported { return Err(failure("ddi_device_unsupported", "This iPhone model is not in the developer image manifest.")); }
-+            let assets = Cryptex1Assets::load(path).await
-+                .map_err(|_| failure("ddi_manifest_invalid", "The developer manifest is incompatible."))?;
-+            cryptexd::install_ddi(provider, handshake, &assets).await
-+                .map_err(|_| failure("ddi_install_failed", "Apple signing or device installation failed. Check the connection and compatibility."))?;
++            let assets = PROGRESS.step(2, Cryptex1Assets::load(path)).await?;
++            install_assets(provider, handshake, &assets).await?;
 +            Ok(())
-+        }) => result.unwrap_or_else(|_| Err(failure("ddi_timeout", "Developer image preparation timed out."))),
++        }) => result.unwrap_or_else(|_| {
++            PROGRESS.fail(&IdeviceError::Timeout);
++            Err(failure("ddi_timeout", "Developer image preparation timed out."))
++        }),
 +    };
 +    STATUS.store(if result.is_ok() { 3 } else { -1 }, Ordering::Release);
 +    result
@@ -507,6 +606,23 @@ index 0000000..0c8a1c2
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++    #[tokio::test]
++    async fn stage_errors_survive_without_retaining_private_error_text() {
++        let progress = PreparationProgress(AtomicU64::new(0));
++        let result = progress.step(6, async {
++            Err::<(), _>(IdeviceError::Http("private-ticket-and-device-id".into()))
++        }).await;
++        assert!(result.is_err());
++        assert_eq!(progress.0.load(Ordering::Acquire), 6 | (12 << 8));
++        let result = progress.step(8, async {
++            Err::<(), _>(IdeviceError::Socket(std::io::Error::from_raw_os_error(54)))
++        }).await;
++        assert!(result.is_err());
++        assert_eq!(progress.0.load(Ordering::Acquire), 8 | (1 << 8) | (54 << 32));
++        assert!(progress.step(9, async { Ok(()) }).await.is_ok());
++        assert_eq!(progress.0.load(Ordering::Acquire), 9);
++    }
++
 +    #[test]
 +    fn incomplete_tampered_and_symlinked_files_are_rejected() {
 +        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

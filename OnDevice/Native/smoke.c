@@ -12,5 +12,6 @@ int main(void) {
     md_loopback_stop(NULL);
     if (md_developer_image_set_directory(NULL) != 1) return 4;
     if (md_developer_image_status() != 0) return 5;
+    if (md_developer_image_diagnostic() != 0) return 6;
     return 0;
 }

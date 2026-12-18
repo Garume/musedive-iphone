@@ -14,3 +14,5 @@ void md_loopback_stop(void *handle);
 // Explicit one-shot permission for developer image installation on the next connection.
 int md_developer_image_set_directory(const char *path);
 int md_developer_image_status(void);
+// Numeric stage/category/subcode/OS error. No identifying data is returned.
+uint64_t md_developer_image_diagnostic(void);

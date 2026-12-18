@@ -263,10 +263,12 @@ private struct LocalView: View {
         case .needsAction(let issue):
             if issue == .tunnel {
                 Text("接続設定を確認して、再接続してください。WireGuard では MuseDive の設定をオンにします。")
+            } else if session.setup.developerPreparationFailed {
+                Text("開発者用ファイルの準備に失敗しました。下の診断コードで停止した箇所を確認できます。")
             } else if issue == .prepareServices {
                 Text("画面と入力を使うためのファイルの準備が必要です。下のボタンから取得・導入できます。")
             } else { Text(issue.message) }
-            if issue == .prepareServices {
+            if issue == .prepareServices || session.setup.developerPreparationFailed {
                 Button("必要なファイルを取得して準備する") { session.setup.developer.prepare() }
                     .disabled(session.setup.developer.downloading || session.setup.preparing)
                 Text("固定した配布元から約18MBを取得し、内容を検証してから Apple の署名を受けて導入します。実機での動作確認はまだ完了していません。")
