@@ -9,24 +9,34 @@ import UIKit
 import Vision
 
 @MainActor
-final class LocalSession: ObservableObject, LocalHost {
+final class TaskCoordinator: ObservableObject, LocalHost {
     let muse = MuseBridge()
     let recorder = VoiceRecorder()
-    let window = ControlWindow()
+    let window = ExecutionLease()
     let chatGPT = ChatGPTAuth()
-    let loopback = LocalLoopback()
+    let setup = SetupCoordinator()
+    var loopback: LocalLoopback { setup.loopback }
+    var device: DeviceSession { setup.device }
     private lazy var controller = LocalController(self)
-    private var connection: CellUseConnection?
-    private var frame: RemoteDisplayFrame?
     private var grant: UUID?
+    private let approvals = ApprovalGate()
+    private var history: RunHistory?
+    @Published private(set) var approval: ApprovalRequest?
+    @Published private(set) var records: [RunRecord] = []
+    @Published private(set) var completedActions = 0
+    private var lockWatch: AnyCancellable?
+    var expiration: Date? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return SigningProfile.expiration(in: data)
+    }
     private var recording: [Int16] = []
     private var voice: Task<Void, Never>?
     private var watch: AnyCancellable?
     private var directTask: Task<Void, Never>?
     private var preparing: UUID?
     private var runKey = ""
-    private var setupTask: Task<Void, Never>?
-    private var setupID = UUID()
+    private var setupWatch: AnyCancellable?
     @Published private(set) var provider: Provider = .openAI
     @Published var model = Provider.openAI.preset
     @Published var apiKey = ""
@@ -34,7 +44,7 @@ final class LocalSession: ObservableObject, LocalHost {
     @Published var driving = false
 
     var canStart: Bool {
-        guard state.isReady, !busy, !listening else { return false }
+        guard history != nil, state.isReady, !busy, !listening, !setup.developer.downloading else { return false }
         if provider == .muse { return muse.connected }
         let authorized = provider == .openAI ? chatGPT.ready :
             (!model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -53,7 +63,7 @@ final class LocalSession: ObservableObject, LocalHost {
         model = next.preset
     }
 
-    @Published var state: PhoneConnectionState = .idle
+    var state: PhoneConnectionState { device.state }
     @Published var clipboard = false
     @Published var listening = false
     @Published var hasNote = false
@@ -63,21 +73,18 @@ final class LocalSession: ObservableObject, LocalHost {
 
     init() {
         do {
-            let id = Bundle.main.bundleIdentifier!
-            let link = try CellUseConnection(configuration: .init(appName: "MuseDive Local",
-                providerBundleIdentifier: id + ".external", pairingService: id + ".pairing"),
-                nativeSessions: try .deviceHubLive(probeScreenshots: true), externalVPN: true)
-            connection = link
-            link.onFrame = { [weak self] in self?.frame = $0 }
-            link.onStateChange = { [weak self] next in
-                guard let self else { return }
-                self.state = next
-                if !next.isReady {
-                    self.frame = nil
-                    if self.busy { self.endGrant("画面または入力の接続が切れたため停止しました") }
-                }
-            }
-        } catch { message = "cell-use を初期化できませんでした。ビルドを確認してください。" }
+            let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            history = try RunHistory(url: directory.appendingPathComponent("runs.json"))
+            records = history?.records ?? []
+        } catch { message = "履歴を保存できないため、操作は開始できません。" }
+        lockWatch = NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
+            .sink { [weak self] _ in self?.stop("画面がロックされたため停止しました", result: .interrupted) }
+
+        device.onDisconnect = { [weak self] in
+            guard let self, self.busy else { return }
+            self.endGrant("画面または入力の接続が切れたため停止しました", result: .interrupted)
+        }
+        setupWatch = setup.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         muse.onInvoke = { [weak self] command, params in
             guard let self, self.provider == .muse else { return ["ok": false, "error": "Muse inactive"] }
             return await self.controller.invoke(command, params)
@@ -87,26 +94,11 @@ final class LocalSession: ObservableObject, LocalHost {
         }
     }
 
-    func connect(_ device: String? = nil) {
-        prepareConnection { [weak self] in self?.connection?.connect(deviceID: device) }
+    func connect(_ deviceID: String? = nil) {
+        guard !busy, !listening else { return }
+        setup.connect(deviceID)
     }
-
-    func pair() { prepareConnection { [weak self] in self?.connection?.pair() } }
-
-    private func prepareConnection(_ action: @escaping @MainActor () -> Void) {
-        guard !busy, !listening, state != .stopping, !loopback.checking else { return }
-        setupTask?.cancel()
-        let id = UUID()
-        setupID = id
-        state = .startingTunnel
-        setupTask = Task { [weak self] in
-            guard let self, !Task.isCancelled, self.setupID == id else { return }
-            let connected = await self.loopback.check()
-            guard !Task.isCancelled, self.setupID == id else { return }
-            if connected { action() }
-            else { self.state = .needsAction(.tunnel) }
-        }
-    }
+    func pair() { guard !busy, !listening else { return }; setup.connect(pair: true) }
 
     func backgrounded() {
         guard !busy, !listening else { return }
@@ -133,7 +125,12 @@ final class LocalSession: ObservableObject, LocalHost {
     func clearNote() { recording = []; hasNote = false }
 
     func start() async {
-        guard canStart, frame != nil else { return }
+        guard canStart, device.hasFrame else { return }
+        do {
+            try history?.start(provider: provider.rawValue, model: provider == .openAI ? chatGPT.model : model)
+            records = history?.records ?? []
+        } catch { message = "履歴を保存できないため開始しませんでした"; return }
+        completedActions = 0
         busy = true
         let preparation = UUID()
         preparing = preparation
@@ -161,12 +158,17 @@ final class LocalSession: ObservableObject, LocalHost {
                 self.startDirect(id)
                 return
             }
-            self.message = "Muse からの操作を受け付けています"
+            self.waitForMuseApp(id)
+            self.message = "操作対象のアプリに切り替えてください。切り替え後に Muse の指示を受け付けます。"
             guard self.hasNote else { return }
             let note = self.recording
             self.clearNote()
             self.voice = Task { [weak self] in
                 guard let self, self.grant == id else { return }
+                while !self.driving && self.grant == id {
+                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                }
+                guard self.grant == id else { return }
                 let result = await self.muse.voiceTurn(pcm16k: note, onHeard: { [weak self] text in
                     if self?.grant == id { self?.message = text }
                 }, onReply: { [weak self] text in
@@ -180,6 +182,74 @@ final class LocalSession: ObservableObject, LocalHost {
                 }
             }
         }, ended: { [weak self] reason in self?.stop(reason) })
+    }
+
+    private func waitForMuseApp(_ id: UUID) {
+        directTask = Task { [weak self] in
+            do {
+                while UIApplication.shared.applicationState != .background { try await Task.sleep(for: .milliseconds(150)) }
+                try await Task.sleep(for: .seconds(2))
+                guard let self, self.grant == id else { return }
+                self.driving = true
+                self.message = "Muse の指示を受け付けています"
+            } catch {}
+        }
+    }
+
+    func foregrounded() {
+        guard busy, driving else { return }
+        if approval != nil { driving = false }
+        else { stop("アプリに戻ったため停止しました。履歴から結果を確認できます。", result: .partial) }
+    }
+
+    func approve(_ allowed: Bool) {
+        guard let approval else { return }
+        approvals.resolve(id: approval.id, allowed: allowed)
+    }
+
+    func authorize(_ intent: ActionIntent, for token: LocalContext) async throws {
+        guard context == token else { throw LocalFailure("操作が停止しています") }
+        let (labels, image) = try await read(after: nil, image: true, ocr: true, for: token)
+        guard let prompt = ActionPolicy.review(intent, labels: labels) else { return }
+        guard let image else { throw LocalFailure("確認用の画像を取得できません") }
+        let request = ApprovalRequest(message: prompt, image: image, intent: intent)
+        approval = request
+        message = "確認が必要です。MuseDive に戻って操作内容を確認してください。"
+        window.report(completed: completedActions, subtitle: "MuseDive に戻って操作を確認してください")
+        let allowed = await approvals.wait(id: request.id)
+        guard allowed, grant == token.grant, window.active, !Task.isCancelled else {
+            approval = nil
+            throw LocalFailure("操作が許可されなかったため停止しました")
+        }
+        message = "対象アプリに戻ってください。画面を確認してから一回だけ実行します。"
+        while UIApplication.shared.applicationState != .background {
+            guard grant == token.grant, window.active else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        try await Task.sleep(for: .seconds(2))
+        guard grant == token.grant, window.active else { throw CancellationError() }
+        driving = true
+        let (_, current) = try await read(after: Date(), image: true, ocr: false, for: token)
+        approval = nil
+        // Exact image match is deliberately conservative. Approval is not reusable on another screen.
+        guard current == image else { throw LocalFailure("承認前と画面が変わったため実行しませんでした。もう一度依頼してください。") }
+    }
+
+    func beforeInput(_ intent: ActionIntent) throws -> UUID {
+        guard busy, let history else { throw LocalFailure("操作が停止しています") }
+        return try history.beforeInput(kind: intent.kind)
+    }
+
+    func afterInput(_ id: UUID, outcome: ActionOutcome) throws {
+        try history?.afterInput(id, outcome: outcome)
+        records = history?.records ?? []
+        if outcome == .sentUnverified || outcome == .verified { completedActions += 1 }
+        window.report(completed: completedActions, subtitle: "操作の結果を確認中")
+    }
+
+    func clearHistory() {
+        do { try history?.clear(); records = history?.records ?? [] }
+        catch { message = "停止してから履歴を消してください" }
     }
 
     private func startDirect(_ id: UUID) {
@@ -219,7 +289,10 @@ final class LocalSession: ObservableObject, LocalHost {
                         guard self.context == token else { return ["ok":false] }
                         return await self.controller.invoke(command, params)
                     })
-                if self.grant == id { self.stop(result) }
+                if self.grant == id {
+                    let unverified = self.history?.records.first?.actions.contains { $0.outcome != .verified } ?? false
+                    self.stop(result, result: unverified ? .partial : .completed)
+                }
             } catch {
                 if self.grant == id {
                     self.stop((error as? LocalFailure)?.message ?? "AI との通信または応答の確認に失敗しました")
@@ -247,7 +320,7 @@ final class LocalSession: ObservableObject, LocalHost {
         return zip(x,y).filter { abs(Int($0.0) - Int($0.1)) > 22 }.count < x.count / 50
     }
 
-    private func endGrant(_ reason: String) {
+    private func endGrant(_ reason: String, result: TaskResult = .cancelled) {
         preparing = nil
         runKey = ""
         grant = nil
@@ -255,7 +328,11 @@ final class LocalSession: ObservableObject, LocalHost {
         directTask = nil
         driving = false
         controller.gate.expireAll()
-        window.finish()
+        approvals.cancel()
+        approval = nil
+        window.finish(success: result == .completed)
+        do { try history?.finish(result) } catch { message = "終了結果を保存できませんでした" }
+        records = history?.records ?? []
         voice?.cancel()
         voice = nil
         busy = false
@@ -263,52 +340,25 @@ final class LocalSession: ObservableObject, LocalHost {
         message = reason
     }
 
-    func stop(_ reason: String = "停止しました") {
-        setupTask?.cancel(); setupTask = nil
-        loopback.cancelCheck()
-        let id = UUID()
-        setupID = id
-        endGrant(reason)
+    func stop(_ reason: String = "停止しました", result: TaskResult = .cancelled) {
+        endGrant(reason, result: result)
         listening = false
         recorder.stop()
         clearNote()
-        frame = nil
         muse.disconnect()
-        state = .stopping
-        Task { [weak self] in
-            guard let self else { return }
-            await self.connection?.disconnect()
-            guard self.setupID == id else { return }
-            self.loopback.stop()
-            self.state = .idle
-        }
+        setup.stop()
     }
 
-    var size: LocalInput {
-        let bounds = UIScreen.main.bounds
-        return LocalInput(width: bounds.width, height: bounds.height)
-    }
-
+    var size: LocalInput { device.size }
     var context: LocalContext? {
-        guard let grant, window.active, state.isReady, let frame,
-              provider == .muse ? muse.connected : (driving && UIApplication.shared.applicationState == .background),
-              frame.metadata.orientation == .portrait,
-              (0...2).contains(Date().timeIntervalSince(frame.metadata.receivedAt)) else { return nil }
-        return LocalContext(grant: grant, generation: frame.metadata.generation.rawValue,
-                            pixelsWide: frame.image.width, pixelsHigh: frame.image.height)
+        guard let grant, window.active, driving, UIApplication.shared.applicationState == .background,
+              provider != .muse || muse.connected else { return nil }
+        return device.context(grant: grant)
     }
 
     func emit(_ event: LocalEvent, for token: LocalContext) async throws {
-        guard let connection, event == .input(.releaseAll) || context == token else { throw LocalFailure("Stale input") }
-        if case .paste(let text) = event {
-            guard clipboard else { throw LocalFailure("Clipboard disabled") }
-            let board = UIPasteboard.general
-            board.setItems([["public.utf8-plain-text": text]],
-                           options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(30)])
-            guard board.string == text else { throw LocalFailure("Clipboard write unconfirmed") }
-        }
-        let command = event.native(for: token)
-        try await connection.send(command, generation: token.generation)
+        guard event == .input(.releaseAll) || context == token else { throw LocalFailure("Stale input") }
+        try await device.emit(event, for: token, clipboard: clipboard)
     }
 
     func upload(_ data: Data, path: String) async -> Bool {
@@ -317,44 +367,6 @@ final class LocalSession: ObservableObject, LocalHost {
     }
 
     func read(after: Date?, image: Bool, ocr: Bool, for token: LocalContext) async throws -> ([LocalLabel], Data?) {
-        let until = ContinuousClock.now + .seconds(2)
-        while let after, let frame, frame.metadata.receivedAt < after, ContinuousClock.now < until {
-            guard context == token else { throw LocalFailure("Screen changed") }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        guard context == token, let frame, frame.metadata.receivedAt >= (after ?? .distantPast) else {
-            throw LocalFailure("No fresh frame")
-        }
-        let result = try await Task.detached(priority: .userInitiated) {
-            let cg = frame.image
-            var items: [LocalLabel] = []
-            if ocr {
-                let request = VNRecognizeTextRequest()
-                request.recognitionLanguages = ["ja-JP", "en-US"]
-                try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
-                for row in request.results ?? [] {
-                    guard let text = row.topCandidates(1).first?.string else { continue }
-                    let box = row.boundingBox
-                    items.append(LocalLabel(text: text, rect: CGRect(x: box.minX, y: 1 - box.maxY,
-                                                                   width: box.width, height: box.height)))
-                }
-                items.sort { $0.rect.midY < $1.rect.midY }
-            }
-            var jpeg: Data?
-            if image {
-                let scale = min(1, 768.0 / Double(max(cg.width, cg.height)))
-                let bounds = CGRect(x: 0, y: 0, width: Double(cg.width) * scale, height: Double(cg.height) * scale)
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = 1
-                jpeg = UIGraphicsImageRenderer(bounds: bounds, format: format).jpegData(withCompressionQuality: 0.62) { _ in
-                    UIImage(cgImage: cg).draw(in: bounds)
-                }
-            }
-            return (items, jpeg)
-        }.value
-        guard context == token, Date().timeIntervalSince(frame.metadata.receivedAt) <= 2 else {
-            throw LocalFailure("Observation expired")
-        }
-        return result
+        try await device.read(after: after, image: image, ocr: ocr, for: token, valid: { [weak self] in self?.context == token })
     }
 }

@@ -3,13 +3,18 @@ import Foundation
 import UIKit
 
 /// Only enable Muse after iOS approves a finite, user-started foreground continuation.
-@MainActor final class ControlWindow {
+@MainActor final class ExecutionLease {
     private var id: String?
     private var job: BGContinuedProcessingTask?
     private var timer: Task<Void, Never>?
-    private var deadline: ContinuousClock.Instant?
+    private var budget: RunBudget?
+    var shortMode: Bool {
+        let bundle = Bundle.main.bundleIdentifier ?? ""
+        let allowed = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
+        return !allowed.contains(bundle + ".musedive.*")
+    }
     private var shortTask = UIBackgroundTaskIdentifier.invalid
-    var active: Bool { (job != nil || shortTask != .invalid) && ContinuousClock.now < (deadline ?? .now) }
+    var active: Bool { (job != nil || shortTask != .invalid) && budget?.expired == false }
 
     func begin(tick: @escaping (Int) -> Void, ended: @escaping (String) -> Void) {
         guard id == nil, let bundle = Bundle.main.bundleIdentifier else { return }
@@ -25,7 +30,7 @@ import UIKit
                 }
             }
             guard shortTask != .invalid else { ended("バックグラウンド実行を開始できませんでした"); return }
-            deadline = .now + .seconds(25)
+            budget = RunBudget(seconds: 25)
             timer = Task { [weak self] in
                 for seconds in (1...25).reversed() {
                     guard self?.id == name, !Task.isCancelled else { return }
@@ -44,18 +49,17 @@ import UIKit
                 }
                 self.job = job
                 self.timer?.cancel()
-                self.deadline = .now + .seconds(120)
+                self.budget = RunBudget(seconds: 120)
                 job.expirationHandler = { [weak self] in
                     Task { @MainActor in
                         if self?.id == name { ended("iOS が操作時間を終了しました") }
                     }
                 }
-                job.progress.totalUnitCount = 120
+                job.progress.totalUnitCount = 10
                 self.timer = Task { [weak self] in
                     for seconds in (1...120).reversed() {
                         guard let self, self.id == name, !Task.isCancelled else { return }
                         if !self.active { break }
-                        job.progress.completedUnitCount = Int64(120 - seconds)
                         tick(seconds)
                         do { try await Task.sleep(for: .seconds(1)) } catch { return }
                     }
@@ -81,16 +85,23 @@ import UIKit
         }
     }
 
-    func finish() {
+    func report(completed: Int, subtitle: String) {
+        guard let job else { return }
+        job.progress.totalUnitCount = Int64(max(10, completed + 1))
+        job.progress.completedUnitCount = Int64(completed)
+        job.updateTitle("MuseDive Local", subtitle: subtitle)
+    }
+
+    func finish(success: Bool = false) {
         timer?.cancel()
         timer = nil
-        deadline = nil
+        budget = nil
         if shortTask != .invalid {
             UIApplication.shared.endBackgroundTask(shortTask)
             shortTask = .invalid
         } else if let job {
             job.expirationHandler = nil
-            job.setTaskCompleted(success: true)
+            job.setTaskCompleted(success: success)
         } else if let id {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: id)
         }

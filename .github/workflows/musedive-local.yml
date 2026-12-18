@@ -1,6 +1,8 @@
 name: MuseDive Local
 on:
   workflow_dispatch:
+  pull_request:
+    paths: ["OnDevice/**", "Sources/**", ".github/workflows/musedive-local.yml"]
   push:
     branches: [main]
     paths:
@@ -28,10 +30,10 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           xcodebuild -version
       - run: bash OnDevice/test.sh
-      - name: Test WireGuard connection
+      - name: Test native lifecycle and WireGuard
         run: |
           rustup toolchain install 1.95.0 --profile minimal
-          cargo +1.95.0 test --locked --manifest-path OnDevice/Native/Cargo.toml -p musedive-loopback
+          cargo +1.95.0 test --locked --manifest-path OnDevice/Native/Cargo.toml -p musedive-loopback -p device-hub-ffi
       - run: bash OnDevice/build.sh check
       - name: Package unsigned device build
         run: |

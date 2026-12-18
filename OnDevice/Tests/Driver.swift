@@ -12,6 +12,15 @@ import DeviceHubCore
     var events = [LocalEvent]()
     var disconnectOnInput = false
     var labels = [LocalLabel(text: "設定", rect: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5))]
+    var approvals = [ActionIntent]()
+    var deny = false
+    var outcomes = [ActionOutcome]()
+    func authorize(_ intent: ActionIntent, for context: LocalContext) async throws {
+        approvals.append(intent)
+        if deny { throw LocalFailure("Denied") }
+    }
+    func beforeInput(_ intent: ActionIntent) throws -> UUID { UUID() }
+    func afterInput(_ id: UUID, outcome: ActionOutcome) throws { outcomes.append(outcome) }
     func emit(_ event: LocalEvent, for token: LocalContext) async throws {
         events.append(event)
         if disconnectOnInput { context = nil }

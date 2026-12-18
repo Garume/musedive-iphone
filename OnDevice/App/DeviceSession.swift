@@ -1,0 +1,113 @@
+import CellUse
+import CellUseRuntime
+import DeviceHubClient
+import DeviceHubCore
+import DeviceHubLive
+import DeviceHubTransport
+import Combine
+import UIKit
+import Vision
+
+/// The only owner of the native connection, frames and input conversion.
+@MainActor final class DeviceSession: ObservableObject {
+    @Published var state: PhoneConnectionState = .idle
+    private var connection: CellUseConnection?
+    private var frame: RemoteDisplayFrame?
+    var onDisconnect: (() -> Void)?
+    var hasFrame: Bool { frame != nil }
+    var size: LocalInput {
+        let bounds = UIScreen.main.bounds
+        return LocalInput(width: bounds.width, height: bounds.height)
+    }
+
+    func connect(_ deviceID: String? = nil, pair: Bool = false, preparing: Bool = false) async throws {
+        await disconnect()
+        try Task.checkCancellation()
+        let id = Bundle.main.bundleIdentifier!
+        let link = try CellUseConnection(configuration: .init(appName: "MuseDive Local",
+            providerBundleIdentifier: id + ".external", pairingService: id + ".pairing"),
+            nativeSessions: try .deviceHubLive(probeScreenshots: true), externalVPN: true,
+            readinessTimeout: preparing ? 300 : 30)
+        connection = link
+        link.onFrame = { [weak self] in self?.frame = $0 }
+        link.onStateChange = { [weak self] next in
+            guard let self else { return }
+            self.state = next
+            if !next.isReady { self.frame = nil; self.onDisconnect?() }
+        }
+        if pair { link.pair() } else { link.connect(deviceID: deviceID) }
+    }
+
+    func disconnect() async {
+        frame = nil
+        let old = connection
+        connection = nil
+        old?.onFrame = nil; old?.onStateChange = nil
+        await old?.disconnect()
+    }
+
+    func context(grant: UUID) -> LocalContext? {
+        guard state.isReady, let frame, frame.metadata.orientation == .portrait,
+              (0...2).contains(Date().timeIntervalSince(frame.metadata.receivedAt)),
+              UIApplication.shared.isProtectedDataAvailable else { return nil }
+        return LocalContext(grant: grant, generation: frame.metadata.generation.rawValue,
+                            pixelsWide: frame.image.width, pixelsHigh: frame.image.height)
+    }
+
+    private func matches(_ token: LocalContext) -> Bool { context(grant: token.grant) == token }
+
+    func emit(_ event: LocalEvent, for token: LocalContext, clipboard: Bool) async throws {
+        guard let connection, event == .input(.releaseAll) || matches(token) else { throw LocalFailure("Stale input") }
+        if case .paste(let text) = event {
+            guard clipboard else { throw LocalFailure("Clipboard disabled") }
+            let board = UIPasteboard.general
+            board.setItems([["public.utf8-plain-text": text]],
+                           options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(30)])
+            guard board.string == text else { throw LocalFailure("Clipboard write unconfirmed") }
+        }
+        let command = event.native(for: token)
+        try await connection.send(command, generation: token.generation)
+    }
+
+    func read(after: Date?, image: Bool, ocr: Bool, for token: LocalContext, valid: @escaping @MainActor () -> Bool) async throws -> ([LocalLabel], Data?) {
+        let until = ContinuousClock.now + .seconds(2)
+        while let after, let frame, frame.metadata.receivedAt < after, ContinuousClock.now < until {
+            guard valid() && matches(token) else { throw LocalFailure("Screen changed") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard valid() && matches(token), let frame, frame.metadata.receivedAt >= (after ?? .distantPast) else {
+            throw LocalFailure("No fresh frame")
+        }
+        let result = try await Task.detached(priority: .userInitiated) {
+            let cg = frame.image
+            var items: [LocalLabel] = []
+            if ocr {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLanguages = ["ja-JP", "en-US"]
+                try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
+                for row in request.results ?? [] {
+                    guard let text = row.topCandidates(1).first?.string else { continue }
+                    let box = row.boundingBox
+                    items.append(LocalLabel(text: text, rect: CGRect(x: box.minX, y: 1 - box.maxY,
+                                                                   width: box.width, height: box.height)))
+                }
+                items.sort { $0.rect.midY < $1.rect.midY }
+            }
+            var jpeg: Data?
+            if image {
+                let scale = min(1, 768.0 / Double(max(cg.width, cg.height)))
+                let bounds = CGRect(x: 0, y: 0, width: Double(cg.width) * scale, height: Double(cg.height) * scale)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                jpeg = UIGraphicsImageRenderer(bounds: bounds, format: format).jpegData(withCompressionQuality: 0.62) { _ in
+                    UIImage(cgImage: cg).draw(in: bounds)
+                }
+            }
+            return (items, jpeg)
+        }.value
+        guard valid() && matches(token), Date().timeIntervalSince(frame.metadata.receivedAt) <= 2 else {
+            throw LocalFailure("Observation expired")
+        }
+        return result
+    }
+}

@@ -1,5 +1,5 @@
 diff --git a/Runtime/Sources/CellUseRuntime/CellUseConnection.swift b/Runtime/Sources/CellUseRuntime/CellUseConnection.swift
-index c4e7887..558077c 100644
+index c4e7887..3f8d4f9 100644
 --- a/Runtime/Sources/CellUseRuntime/CellUseConnection.swift
 +++ b/Runtime/Sources/CellUseRuntime/CellUseConnection.swift
 @@ -1,4 +1,5 @@
@@ -13,23 +13,25 @@ index c4e7887..558077c 100644
      /// app's DeviceHubLive target. All remaining connection composition lives here.
      public init(configuration: Configuration, nativeSessions: NativeSessionClient,
 -                diagnostics: DiagnosticRecorder? = nil) throws {
-+                diagnostics: DiagnosticRecorder? = nil, externalVPN: Bool = false) throws {
++                diagnostics: DiagnosticRecorder? = nil, externalVPN: Bool = false, readinessTimeout: Double = 30) throws {
          guard !configuration.appName.isEmpty, !configuration.pairingService.isEmpty,
                !configuration.providerBundleIdentifier.isEmpty else { throw PhoneSetupIssue.failed }
          let route = try ConnectionRoute(mode: .localVPN, peer: configuration.tunnel.deviceAddress)
-@@ -58,7 +59,7 @@ import UIKit
+@@ -58,15 +59,23 @@ import UIKit
          let client = DeviceHubClient.live(nativeSessions: native, configuration: transport,
              diagnostics: recorder, pairingPersistence: persistence)
          driver = NativeConnectionDriver(client: client,
 -            tunnel: CellUseTunnelController(providerBundleIdentifier: configuration.providerBundleIdentifier),
 +            tunnel: externalVPN ? nil : CellUseTunnelController(providerBundleIdentifier: configuration.providerBundleIdentifier),
              configuration: configuration.tunnel, displayName: configuration.appName)
-         setup = PhoneConnectionSetup(driver: driver)
+-        setup = PhoneConnectionSetup(driver: driver)
++        setup = PhoneConnectionSetup(driver: driver, readinessTimeout: readinessTimeout)
      }
-@@ -67,6 +68,14 @@ import UIKit
+ 
+     public func connect(deviceID: String? = nil) { setup.connect(deviceID: deviceID) }
      public func pair() { setup.pair() }
      public func disconnect() async { await setup.disconnect() }
-
+ 
 +    /// Muse chooses one action per invocation. Never retarget a pending action to a new session.
 +    public func send(_ command: DeviceCommand, generation: UUID) async throws {
 +        guard let session = driver.session, session.id.rawValue == generation,
@@ -53,14 +55,14 @@ index c4e7887..558077c 100644
 @@ -95,14 +104,18 @@ import UIKit
      private var token = UUID()
      private var inputReady = false
-
+ 
 -    init(client: DeviceHubClient, tunnel: CellUseTunnelController,
 +    init(client: DeviceHubClient, tunnel: CellUseTunnelController?,
           configuration: TunnelConfiguration, displayName: String) {
          self.client = client; self.tunnel = tunnel
          self.configuration = configuration; self.displayName = displayName
      }
-
+ 
      func startTunnel() async throws {
 -        do { try await tunnel.connect(configuration: configuration, displayName: displayName) }
 +        if tunnel == nil {
@@ -78,5 +80,5 @@ index c4e7887..558077c 100644
 -        tunnel.disconnect()
 +        tunnel?.disconnect()
      }
-
+ 
      static func issue(_ error: Error) -> PhoneSetupIssue {

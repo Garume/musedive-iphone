@@ -1,0 +1,813 @@
+diff --git a/BuildSupport/bootstrap_idevice.py b/BuildSupport/bootstrap_idevice.py
+index a9f044f..a2018ac 100755
+--- a/BuildSupport/bootstrap_idevice.py
++++ b/BuildSupport/bootstrap_idevice.py
+@@ -19,9 +19,9 @@ from pathlib import Path
+ IDEVICE_REPOSITORY = "https://github.com/jkcoxson/idevice.git"
+ IDEVICE_REVISION = "a64b8867815b3da17b5c927531bdba877e8456ef"
+ IDEVICE_PATCH_SHA256 = (
+-    "6654ef68a966f5a05e04470d08871e1f70f5b4747eb4d5865b6fcb2ea32d00bd"
++    "1a8c3b9e4a45be630ee4106d4a5f6286ef5518160a533a642c251e3c860ecac5"
+ )
+-IDEVICE_TREE_SHA256 = "80f7c0dd46982e888a7d6f6d209720ca492723ddc57bc7255c2ea1a6e19e3ee2"
++IDEVICE_TREE_SHA256 = "7d96f2b14ac396b4b1009c0f82cb06aa970c1359703496280594fbbb442d57bf"
+ 
+ 
+ class BootstrapError(RuntimeError):
+diff --git a/Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift b/Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift
+index a92fb7b..0372794 100644
+--- a/Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift
+@@ -250,3 +250,80 @@ public struct HEVCCompressedSample: Equatable, Sendable {
+         return containsSyncNALUnit
+     }
+ }
++
++
++/// Phone Probe's bounded diagnostics and explicit decoder-selection experiment.
++/// Selection is captured when each decoder is created; authentication is unchanged.
++public final class MediaFailureProbe: @unchecked Sendable {
++    public static let shared = MediaFailureProbe()
++
++    public enum DecoderMode: String, Codable, Sendable {
++        case systemDefault, softwareOnly
++    }
++
++    public struct DecoderConfiguration: Codable, Equatable, Sendable {
++        public let requestedMode: DecoderMode
++        public let hardwareAccelerated: Bool?
++        public let hardwareQueryStatus: Int32
++    }
++
++    public enum Source: String, Codable, Sendable {
++        case videoToolbox, decoderSubmission, decoderOutput, missingConfiguration
++        case nativeVideoFailure, nativeBufferSaturated, nativeInvalidAccessUnit, nativeInvalidConfiguration
++        case nativeInvalidSequence, nativeMissingConfiguration, nativeMultipleConsumers
++        case videoStreamEnded, frameStreamEnded
++        case videoConsumerFailure, frameConsumerFailure
++    }
++
++    public struct Event: Codable, Equatable, Sendable {
++        public let sequence: Int
++        public let source: Source
++        public let detail: String?
++        public let status: Int32?
++        public let nativeCode: String?
++        public let nativeStage: String?
++    }
++
++    private let lock = NSLock()
++    private var sequence = 0
++    private var entries: [(UUID, Event)] = []
++    private var selectedMode: DecoderMode = .systemDefault
++    private var configurations: [(UUID, DecoderConfiguration)] = []
++    public init() {}
++
++    public var decoderMode: DecoderMode {
++        get { lock.withLock { selectedMode } }
++        set { lock.withLock { selectedMode = newValue } }
++    }
++
++    public func recordConfiguration(generation: SessionGeneration, mode: DecoderMode,
++                                    hardwareAccelerated: Bool?, queryStatus: Int32) {
++        lock.withLock {
++            configurations.append((generation.rawValue, DecoderConfiguration(requestedMode: mode,
++                hardwareAccelerated: hardwareAccelerated, hardwareQueryStatus: queryStatus)))
++            if configurations.count > 16 { configurations.removeFirst(configurations.count - 16) }
++        }
++    }
++
++    public func decoderConfigurations(generation: SessionGeneration) -> [DecoderConfiguration] {
++        lock.withLock { configurations.filter { $0.0 == generation.rawValue }.map { $0.1 } }
++    }
++
++    public func record(generation: SessionGeneration, source: Source,
++                       error: MediaDecoderError? = nil, status: Int32? = nil,
++                       nativeCode: String? = nil, nativeStage: String? = nil) {
++        lock.withLock {
++            sequence += 1
++            // MediaDecoderError is a closed vocabulary with no payload strings.
++            let detail = error.map { String(describing: $0) }
++            entries.append((generation.rawValue,
++                Event(sequence: sequence, source: source, detail: detail, status: status,
++                      nativeCode: nativeCode, nativeStage: nativeStage)))
++            if entries.count > 32 { entries.removeFirst(entries.count - 32) }
++        }
++    }
++
++    public func snapshot(generation: SessionGeneration) -> [Event] {
++        lock.withLock { entries.filter { $0.0 == generation.rawValue }.map { $0.1 } }
++    }
++}
+diff --git a/Packages/DeviceHubKit/Sources/DeviceHubMedia/HEVCVideoDecoder.swift b/Packages/DeviceHubKit/Sources/DeviceHubMedia/HEVCVideoDecoder.swift
+index d8301a7..8428039 100644
+--- a/Packages/DeviceHubKit/Sources/DeviceHubMedia/HEVCVideoDecoder.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubMedia/HEVCVideoDecoder.swift
+@@ -32,6 +32,7 @@ public actor HEVCVideoDecoder {
+     public nonisolated let frames: AsyncThrowingStream<RemoteDisplayFrame, Error>
+ 
+     private let generation: SessionGeneration
++    private let decoderMode: MediaFailureProbe.DecoderMode
+     private let gate: FrameDeliveryGate
+     private var nextPipelineToken: UInt64 = 1
+     private var nextPresentationTimeValue: Int64 = 0
+@@ -54,6 +55,7 @@ public actor HEVCVideoDecoder {
+         }
+         frames = pair.stream
+         self.generation = generation
++        self.decoderMode = MediaFailureProbe.shared.decoderMode
+         self.gate = gate
+     }
+ 
+@@ -141,6 +143,8 @@ public actor HEVCVideoDecoder {
+             completionHandler: completion
+         )
+         guard status == noErr else {
++            MediaFailureProbe.shared.record(generation: generation, source: .videoToolbox,
++                error: mediaSystemError(operation: .submitFrame, status: status), status: status)
+             DeviceHubMediaTrace.emit(
+                 "decoder_submit_failed status=\(status)"
+             )
+@@ -269,21 +273,41 @@ public actor HEVCVideoDecoder {
+             kCVPixelBufferIOSurfacePropertiesKey:
+                 [:] as CFDictionary
+         ] as CFDictionary
++        let specification: CFDictionary? = decoderMode == .softwareOnly
++            ? [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder:
++                NSNumber(value: false)] as CFDictionary : nil
+         var session: VTDecompressionSession?
+         let creationStatus = VTDecompressionSessionCreate(
+             allocator: kCFAllocatorDefault,
+             formatDescription: formatDescription,
+-            decoderSpecification: nil,
++            decoderSpecification: specification,
+             imageBufferAttributes: attributes,
+             decompressionSessionOut: &session
+         )
+         guard creationStatus == noErr, let session else {
++            MediaFailureProbe.shared.record(generation: generation, source: .videoToolbox,
++                error: mediaSystemError(operation: .createDecompressionSession, status: creationStatus),
++                status: creationStatus)
+             throw mediaSystemError(
+                 operation: .createDecompressionSession,
+                 status: creationStatus
+             )
+         }
+ 
++        var hardwareValue: CFTypeRef?
++        let hardwareQueryStatus = VTSessionCopyProperty(session,
++            key: kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
++            allocator: kCFAllocatorDefault, valueOut: &hardwareValue)
++        let hardwareAccelerated = hardwareQueryStatus == noErr
++            ? (hardwareValue as? NSNumber)?.boolValue : nil
++        MediaFailureProbe.shared.recordConfiguration(generation: generation, mode: decoderMode,
++            hardwareAccelerated: hardwareAccelerated, queryStatus: hardwareQueryStatus)
++        // A software experiment must never silently run on a confirmed hardware decoder.
++        if decoderMode == .softwareOnly && hardwareAccelerated == true {
++            VTDecompressionSessionInvalidate(session)
++            throw MediaDecoderError.systemFailure(.createDecompressionSession, .unsupportedFormat)
++        }
++
+         let propertyStatus = VTSessionSetProperty(
+             session,
+             key: kVTDecompressionPropertyKey_RealTime,
+@@ -462,6 +486,8 @@ final class FrameDeliveryGate: @unchecked Sendable {
+             return
+         }
+         guard status == noErr else {
++            MediaFailureProbe.shared.record(generation: metadata.generation, source: .videoToolbox,
++                error: mediaSystemError(operation: .completeFrame, status: status), status: status)
+             fail(
+                 token: token,
+                 error: mediaSystemError(
+@@ -487,6 +513,9 @@ final class FrameDeliveryGate: @unchecked Sendable {
+             imageOut: &image
+         )
+         guard conversionStatus == noErr, let image else {
++            MediaFailureProbe.shared.record(generation: metadata.generation, source: .videoToolbox,
++                error: mediaSystemError(operation: .createImage, status: conversionStatus),
++                status: conversionStatus)
+             fail(
+                 token: token,
+                 error: mediaSystemError(
+diff --git a/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionMediaOperation.swift b/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionMediaOperation.swift
+index f24ee0d..5942344 100644
+--- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionMediaOperation.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionMediaOperation.swift
+@@ -26,6 +26,7 @@ extension RemoteSessionOperation {
+                         let decoder,
+                         let decoderConfiguration
+                     else {
++                        MediaFailureProbe.shared.record(generation: generation, source: .missingConfiguration)
+                         throw DeviceHubError.decoderFailed
+                     }
+                     try await decoder.decode(
+@@ -38,17 +39,36 @@ extension RemoteSessionOperation {
+                 case .discontinuity:
+                     try await resetDecoder()
+ 
+-                case .failed:
++                case let .failed(failure):
++                    switch failure.reason {
++                    case .bufferSaturated:
++                        MediaFailureProbe.shared.record(generation: generation, source: .nativeBufferSaturated)
++                    case .invalidAccessUnit:
++                        MediaFailureProbe.shared.record(generation: generation, source: .nativeInvalidAccessUnit)
++                    case .invalidConfiguration:
++                        MediaFailureProbe.shared.record(generation: generation, source: .nativeInvalidConfiguration)
++                    case .invalidSequence:
++                        MediaFailureProbe.shared.record(generation: generation, source: .nativeInvalidSequence)
++                    case .missingConfiguration:
++                        MediaFailureProbe.shared.record(generation: generation, source: .nativeMissingConfiguration)
++                    case .multipleConsumers:
++                        MediaFailureProbe.shared.record(generation: generation, source: .nativeMultipleConsumers)
++                    case let .native(native):
++                        MediaFailureProbe.shared.record(generation: generation, source: .nativeVideoFailure,
++                            nativeCode: native.code, nativeStage: native.stage)
++                    }
+                     throw DeviceHubError.decoderFailed
+ 
+                 case .finished:
+                     return
+                 }
+             }
++            MediaFailureProbe.shared.record(generation: generation, source: .videoStreamEnded)
+             throw DeviceHubError.decoderFailed
+         } catch is CancellationError {
+             return
+         } catch let error as MediaDecoderError {
++            MediaFailureProbe.shared.record(generation: generation, source: .decoderSubmission, error: error)
+             await terminateForMediaFailure(
+                 error.deviceHubError,
+                 stage: mediaDiagnosticStage(for: error)
+@@ -56,6 +76,7 @@ extension RemoteSessionOperation {
+         } catch let error as DeviceHubError {
+             await terminateForMediaFailure(error)
+         } catch {
++            MediaFailureProbe.shared.record(generation: generation, source: .videoConsumerFailure)
+             await terminateForMediaFailure(.decoderFailed)
+         }
+     }
+@@ -71,15 +92,18 @@ extension RemoteSessionOperation {
+             guard !Task.isCancelled else {
+                 return
+             }
++            MediaFailureProbe.shared.record(generation: generation, source: .frameStreamEnded)
+             await terminateForMediaFailure(.decoderFailed)
+         } catch is CancellationError {
+             return
+         } catch let error as MediaDecoderError {
++            MediaFailureProbe.shared.record(generation: generation, source: .decoderOutput, error: error)
+             await terminateForMediaFailure(
+                 error.deviceHubError,
+                 stage: mediaDiagnosticStage(for: error)
+             )
+         } catch {
++            MediaFailureProbe.shared.record(generation: generation, source: .frameConsumerFailure)
+             await terminateForMediaFailure(.decoderFailed)
+         }
+     }
+diff --git a/Rust/DeviceHubFFI/Cargo.toml b/Rust/DeviceHubFFI/Cargo.toml
+index 69c5a51..cfe19c2 100644
+--- a/Rust/DeviceHubFFI/Cargo.toml
++++ b/Rust/DeviceHubFFI/Cargo.toml
+@@ -12,9 +12,10 @@ crate-type = ["rlib", "staticlib"]
+ name = "device_hub_ffi"
+ 
+ [dependencies]
++sha2 = "0.10"
+ crc32fast = "1.5"
+ ed25519-dalek = { version = "2.2", features = ["zeroize"] }
+-idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stream", "mobile_image_mounter"] }
++idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stream", "mobile_image_mounter", "cryptexd"] }
+ plist = "1.10"
+ serde = { version = "1.0", features = ["derive"] }
+ serde_json = "1.0"
+diff --git a/Rust/DeviceHubFFI/include/device_hub_ffi.h b/Rust/DeviceHubFFI/include/device_hub_ffi.h
+index 3bde721..9916816 100644
+--- a/Rust/DeviceHubFFI/include/device_hub_ffi.h
++++ b/Rust/DeviceHubFFI/include/device_hub_ffi.h
+@@ -214,6 +214,8 @@ typedef uint32_t DhRemoteOperation;
+ #define DH_REMOTE_OPERATION_SCREENSHOT ((DhRemoteOperation)1)
+ #define DH_REMOTE_OPERATION_CONTROL_STREAM ((DhRemoteOperation)2)
+ #define DH_REMOTE_OPERATION_PAIR_VERIFY ((DhRemoteOperation)3)
++// Phone Probe: bounded PNG observation with authenticated tap input.
++#define DH_REMOTE_OPERATION_SCREENSHOT_PROBE ((DhRemoteOperation)4)
+ 
+ typedef uint32_t DhVideoNegotiationOutcome;
+ #define DH_VIDEO_NEGOTIATION_SUCCEEDED ((DhVideoNegotiationOutcome)1)
+diff --git a/Rust/DeviceHubFFI/src/abi.rs b/Rust/DeviceHubFFI/src/abi.rs
+index 3ecebbc..53bccd9 100644
+--- a/Rust/DeviceHubFFI/src/abi.rs
++++ b/Rust/DeviceHubFFI/src/abi.rs
+@@ -348,6 +348,8 @@ pub enum DhRemoteOperation {
+     ControlStream = 2,
+     /// Authenticate one discovered endpoint with Pair Verify and complete.
+     PairVerify = 3,
++    /// Phone Probe: bounded PNG observation with tap input, without video.
++    ScreenshotProbe = 4,
+ }
+ 
+ /// Result of configuring the caller-owned video receiver.
+diff --git a/Rust/DeviceHubFFI/src/lib.rs b/Rust/DeviceHubFFI/src/lib.rs
+index a136518..4dbb229 100644
+--- a/Rust/DeviceHubFFI/src/lib.rs
++++ b/Rust/DeviceHubFFI/src/lib.rs
+@@ -32,6 +32,8 @@ mod abi;
+ mod model;
+ mod png;
+ mod protocol;
++mod musedive_developer_services;
++pub use musedive_developer_services::{md_developer_image_set_directory, md_developer_image_status};
+ mod session;
+ 
+ use std::{
+diff --git a/Rust/DeviceHubFFI/src/model.rs b/Rust/DeviceHubFFI/src/model.rs
+index 5ccdd48..fcb73cd 100644
+--- a/Rust/DeviceHubFFI/src/model.rs
++++ b/Rust/DeviceHubFFI/src/model.rs
+@@ -348,6 +348,7 @@ pub(crate) struct RemoteOperation {
+ /// Copied operation-specific state for an authenticated remote session.
+ #[derive(Clone, Debug)]
+ pub(crate) enum RemoteMode {
++    ScreenshotProbe,
+     Screenshot,
+     ControlStream,
+     PairVerify,
+@@ -479,6 +480,14 @@ impl RemoteOperation {
+             "Video negotiator offer is invalid.",
+         )?;
+         let mode = match raw.operation {
++            value if value == crate::abi::DhRemoteOperation::ScreenshotProbe as u32 => {
++                if !offer.is_empty() {
++                    return Err(ValidationError::new(
++                        "Screenshot probes must not include a video negotiator offer.",
++                    ));
++                }
++                RemoteMode::ScreenshotProbe
++            }
+             value if value == crate::abi::DhRemoteOperation::Screenshot as u32 => {
+                 if !offer.is_empty() {
+                     return Err(ValidationError::new(
+@@ -947,6 +956,16 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn screenshot_probe_preserves_authentication_and_rejects_media_offers() {
++        let mode = crate::abi::DhRemoteOperation::ScreenshotProbe as u32;
++        let tag = matching_auth_tag();
++        assert!(matches!(copy_remote_operation(mode, &tag, &[]).unwrap().mode,
++                         RemoteMode::ScreenshotProbe));
++        assert!(copy_remote_operation(mode, &[3; 6], &[]).is_err());
++        assert!(copy_remote_operation(mode, &tag, b"unexpected-media-offer").is_err());
++    }
++
+     fn matching_auth_tag() -> [u8; 6] {
+         compute_auth_tag(&[2; 16], "2C59A560-57EB-48FA-8287-482A30ADE1A1")
+     }
+diff --git a/Rust/DeviceHubFFI/src/musedive_ddi_catalog.json b/Rust/DeviceHubFFI/src/musedive_ddi_catalog.json
+new file mode 100644
+index 0000000..a283cfd
+--- /dev/null
++++ b/Rust/DeviceHubFFI/src/musedive_ddi_catalog.json
+@@ -0,0 +1,30 @@
++{
++  "baseURL": "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/a9ae4c1c47105d195d860badf04c0e2a835b99d8/PersonalizedImages/Xcode_iOS_DDI_Cryptex/",
++  "files": [
++    {
++      "name": "BuildManifest.plist",
++      "size": 804097,
++      "sha256": "537391eb2f37e604fc693f422c1568af97220067853e663391ba3e8258569d6e"
++    },
++    {
++      "name": "Image.dmg",
++      "size": 17239040,
++      "sha256": "500d4139f7963650e6c796d950267ed38909e7d183ad26bba073257529bfe173"
++    },
++    {
++      "name": "Image.dmg.trustcache",
++      "size": 1851,
++      "sha256": "2719aa3f1c99245432512116fb8a56d55ec224c706e545772d4c17c1233ac475"
++    },
++    {
++      "name": "Image.dmg.cryptex_info",
++      "size": 428,
++      "sha256": "0180ee20ce5daa7978fe38f24c742361726789ea6af82c3c1d2afc480734a531"
++    },
++    {
++      "name": "Image.dmg.root_hash",
++      "size": 229,
++      "sha256": "5f3281961396be5fe008e11641ffc25c7db24c11d3789ff0c4ff0fa6d47b94ca"
++    }
++  ]
++}
+diff --git a/Rust/DeviceHubFFI/src/musedive_developer_services.rs b/Rust/DeviceHubFFI/src/musedive_developer_services.rs
+new file mode 100644
+index 0000000..ea4cf64
+--- /dev/null
++++ b/Rust/DeviceHubFFI/src/musedive_developer_services.rs
+@@ -0,0 +1,79 @@
++//! App-owned, explicit, one-shot DDI installation on the existing authenticated tunnel.
++use std::{ffi::{c_char, CStr}, path::PathBuf, sync::{Mutex, atomic::{AtomicI32, Ordering}}, time::Duration};
++use idevice::{provider::RsdProvider, rsd::RsdHandshake, services::cryptexd::{self, Cryptex1Assets}};
++use sha2::{Digest, Sha256};
++use crate::session::PublicFailure;
++
++static DIRECTORY: Mutex<Option<PathBuf>> = Mutex::new(None);
++// 0: idle, 1: armed, 2: checking/installing, 3: mounted, -1: failed.
++static STATUS: AtomicI32 = AtomicI32::new(0);
++
++/// The caller must own a NUL-terminated UTF-8 path for the duration of this call.
++/// A null path disarms the next connection. No path is persisted or logged.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn md_developer_image_set_directory(path: *const c_char) -> i32 {
++    let Ok(mut slot) = DIRECTORY.lock() else { return 0; };
++    if path.is_null() { *slot = None; return 1; }
++    let Ok(path) = (unsafe { CStr::from_ptr(path) }).to_str() else { return 0; };
++    let path = PathBuf::from(path);
++    if !path.is_absolute() || !path.is_dir() { return 0; }
++    *slot = Some(path);
++    STATUS.store(1, Ordering::Release);
++    1
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn md_developer_image_status() -> i32 { STATUS.load(Ordering::Acquire) }
++
++pub(crate) fn take_directory() -> Option<PathBuf> { DIRECTORY.lock().ok()?.take() }
++
++fn failure(code: &'static str, message: &'static str) -> PublicFailure {
++    PublicFailure::new(code, "developer_readiness", true, message)
++}
++
++fn verified_assets(path: PathBuf) -> Result<PathBuf, PublicFailure> {
++    #[derive(serde::Deserialize)] struct Catalog { files: Vec<File> }
++    #[derive(serde::Deserialize)] struct File { name: String, size: u64, sha256: String }
++    let catalog: Catalog = serde_json::from_str(include_str!("musedive_ddi_catalog.json"))
++        .map_err(|_| failure("ddi_catalog_invalid", "The bundled DDI catalog is invalid."))?;
++    for entry in catalog.files {
++        if entry.name.contains('/') || entry.name.contains("..") {
++            return Err(failure("ddi_catalog_invalid", "Invalid DDI path."));
++        }
++        let file = path.join(&entry.name);
++        let metadata = std::fs::symlink_metadata(&file)
++            .map_err(|_| failure("ddi_files_missing", "Download the developer files again."))?;
++        if !metadata.is_file() || metadata.len() != entry.size {
++            return Err(failure("ddi_files_invalid", "Developer file size differs from the catalog."));
++        }
++        let mut source = std::fs::File::open(file)
++            .map_err(|_| failure("ddi_files_missing", "Cannot read a developer file."))?;
++        let mut hash = Sha256::new();
++        std::io::copy(&mut source, &mut hash)
++            .map_err(|_| failure("ddi_files_invalid", "Cannot verify a developer file."))?;
++        if format!("{:x}", hash.finalize()) != entry.sha256 {
++            return Err(failure("ddi_files_invalid", "Developer file digest differs from the catalog."));
++        }
++    }
++    Ok(path)
++}
++
++pub(crate) async fn install(provider: &mut impl RsdProvider, handshake: &mut RsdHandshake,
++                           directory: PathBuf, mut cancel: tokio::sync::watch::Receiver<bool>) -> Result<(), PublicFailure> {
++    STATUS.store(2, Ordering::Release);
++    let result = tokio::select! {
++        biased;
++        _ = cancel.changed() => Err(failure("ddi_cancelled", "Developer image preparation was cancelled.")),
++        result = tokio::time::timeout(Duration::from_secs(240), async {
++            let path = tokio::task::spawn_blocking(move || verified_assets(directory)).await
++                .map_err(|_| failure("ddi_files_invalid", "Developer file verification failed."))??;
++            let assets = Cryptex1Assets::load(path).await
++                .map_err(|_| failure("ddi_manifest_invalid", "The developer manifest is incompatible."))?;
++            cryptexd::install_ddi(provider, handshake, &assets).await
++                .map_err(|_| failure("ddi_install_failed", "Apple signing or device installation failed. Check the connection and compatibility."))?;
++            Ok(())
++        }) => result.unwrap_or_else(|_| Err(failure("ddi_timeout", "Developer image preparation timed out."))),
++    };
++    STATUS.store(if result.is_ok() { 3 } else { -1 }, Ordering::Release);
++    result
++}
+diff --git a/Rust/DeviceHubFFI/src/protocol.rs b/Rust/DeviceHubFFI/src/protocol.rs
+index 62f4d7c..fd85630 100644
+--- a/Rust/DeviceHubFFI/src/protocol.rs
++++ b/Rust/DeviceHubFFI/src/protocol.rs
+@@ -227,6 +227,10 @@ async fn run_remote(
+     controls: ControlGate,
+     cancellation: Option<tokio::sync::watch::Receiver<bool>>,
+ ) -> Result<(), PublicFailure> {
++    let ddi_directory = crate::musedive_developer_services::take_directory();
++    let prepared = {
++    let mut preparation_cancel = cancellation.clone();
++    let prepare = async {
+     emitter.phase(DhConnectionPhase::VerifyingPairing, DhSessionState::Running)?;
+     let stream = stage(
+         CONNECT_TIMEOUT,
+@@ -293,7 +297,7 @@ async fn run_remote(
+     emitter.authenticated()?;
+ 
+     if complete_pair_verify_discovery(&operation.mode, &emitter)? {
+-        return Ok(());
++        return Ok(None);
+     }
+ 
+     emitter.phase(DhConnectionPhase::OpeningTunnel, DhSessionState::Connected)?;
+@@ -399,9 +403,42 @@ async fn run_remote(
+         DhConnectionPhase::PreparingDevice,
+         DhSessionState::Connected,
+     )?;
+-    let readiness = verify_developer_readiness(&mut adapter, &mut handshake).await?;
++    let readiness = match verify_developer_readiness(&mut adapter, &mut handshake).await {
++        Ok(ready) => ready,
++        Err(error) if error.code == "developer_image_unavailable" && ddi_directory.is_some() => {
++            let cancel = cancellation.clone().ok_or_else(|| PublicFailure::new(
++                "ddi_invalid_state", "developer_readiness", false, "Missing preparation cancellation."))?;
++            crate::musedive_developer_services::install(&mut adapter, &mut handshake,
++                ddi_directory.unwrap(), cancel).await?;
++            // The old service table predates installation; never reuse it for input.
++            drop(handshake);
++            let stream = stage(RSD_TIMEOUT, developer_image_connection_failed(), adapter.connect(rsd_port)).await?;
++            handshake = stage(RSD_TIMEOUT, developer_image_connection_failed(), RsdHandshake::new(stream)).await?;
++            verify_developer_readiness(&mut adapter, &mut handshake).await?
++        }
++        Err(error) => return Err(error),
++    };
++
++    Ok::<_, PublicFailure>(Some((adapter, handshake, readiness)))
++    };
++    if let Some(ref mut cancel) = preparation_cancel {
++        if *cancel.borrow() { return Err(PublicFailure::new("cancelled", "prepare", false, "Preparation cancelled.")); }
++        tokio::select! {
++            biased;
++            _ = cancel.changed() => Err(PublicFailure::new("cancelled", "prepare", false, "Preparation cancelled.")),
++            result = prepare => result,
++        }
++    } else { prepare.await }?
++    };
+ 
++    let Some((mut adapter, mut handshake, readiness)) = prepared else { return Ok(()); };
+     match operation.mode {
++        RemoteMode::ScreenshotProbe => {
++            let cancellation = cancellation.ok_or_else(|| PublicFailure::new(
++                "invalid_state", "png_input", false, "Missing owned cancellation channel."))?;
++            run_png_input_probe(&readiness, &mut adapter, &mut handshake, &emitter,
++                                controls, cancellation).await
++        }
+         RemoteMode::Screenshot => {
+             capture_screenshot(&readiness, &mut adapter, &mut handshake, &emitter).await?;
+             stage(
+@@ -469,7 +506,7 @@ async fn capture_screenshot(
+     provider: &mut impl RsdProvider,
+     handshake: &mut RsdHandshake,
+     emitter: &EventEmitter,
+-) -> Result<(), PublicFailure> {
++) -> Result<crate::png::PngDimensions, PublicFailure> {
+     emitter.phase(
+         DhConnectionPhase::CapturingScreenshot,
+         DhSessionState::Connected,
+@@ -494,7 +531,109 @@ async fn capture_screenshot(
+             "The target returned an invalid PNG screenshot.",
+         )
+     })?;
+-    emitter.screenshot(screenshot, dimensions)
++    emitter.screenshot(screenshot, dimensions)?;
++    Ok(dimensions)
++}
++
++// Phone Probe: PNG capture and authenticated input share one owned session.
++// The capture future is retained while input is serviced, never restarted by a tap.
++async fn run_png_input_probe(
++    readiness: &DeveloperReady,
++    adapter: &mut tcp::handle::AdapterHandle,
++    handshake: &mut RsdHandshake,
++    emitter: &EventEmitter,
++    mut controls: ControlGate,
++    mut cancellation: tokio::sync::watch::Receiver<bool>,
++) -> Result<(), PublicFailure> {
++    for name in [UNIVERSAL_HID_SERVICE, INDIGO_HID_SERVICE, ORIENTATION_SERVICE] {
++        require_prepared_service(handshake, name)?;
++    }
++    emitter.phase(DhConnectionPhase::OpeningInput, DhSessionState::Connected)?;
++    let mut universal_hid = stage(INPUT_TIMEOUT, input_service_connection_failed(),
++        UniversalHidServiceClient::connect_rsd(adapter, handshake)).await?;
++    let mut indigo_hid = stage(INPUT_TIMEOUT, input_service_connection_failed(),
++        IndigoHidClient::connect_rsd(adapter, handshake)).await?;
++    let mut orientation = stage(INPUT_TIMEOUT, orientation_service_connection_failed(),
++        OrientationServiceClient::connect_rsd(adapter, handshake)).await?;
++    let initial_orientation = stage(INPUT_TIMEOUT, orientation_state_failed(),
++        orientation.current_orientation()).await?;
++    let keyboard_service_id = stage(INPUT_TIMEOUT, input_service_connection_failed(),
++        universal_hid.create_keyboard_service(&KeyboardServiceConfiguration::default())).await?;
++    tokio::time::sleep(Duration::from_millis(300)).await;
++    controls.enable_input();
++    emitter.input_ready()?;
++    let mut cleanup = InputCleanupState::default();
++    let deadline = tokio::time::sleep(Duration::from_secs(120));
++    tokio::pin!(deadline);
++    let result = 'probe: loop {
++        let capture = async {
++            let dimensions = capture_screenshot(readiness, adapter, handshake, emitter).await?;
++            let mut geometry = DhDisplayGeometry {
++                pixel_width: dimensions.width, pixel_height: dimensions.height,
++                orientation: DhOrientation::Unknown as u32,
++                non_flat_orientation: DhOrientation::Unknown as u32,
++                orientation_locked: 0, reserved: [0; 7],
++            };
++            // This portrait-only experiment rejects rotated frames in the app.
++            update_geometry_orientation(&mut geometry, &initial_orientation)?;
++            emitter.display_geometry(geometry)?;
++            emitter.phase(DhConnectionPhase::Ready, DhSessionState::Connected)?;
++            tokio::time::sleep(Duration::from_secs(1)).await;
++            Ok::<(), PublicFailure>(())
++        };
++        tokio::pin!(capture);
++        loop {
++            tokio::select! {
++                biased;
++                _ = cancellation.changed() => break 'probe Ok(()),
++                _ = &mut deadline => break 'probe Ok(()),
++                command = controls.receive() => {
++                    let Some(command) = command else {
++                        break 'probe Err(PublicFailure::new("control_channel_closed",
++                            "png_input", false, "The input channel closed."));
++                    };
++                    // The PNG runtime admits touch, keyboard and cleanup only.
++                    if !png_input_command_allowed(&command) {
++                        break 'probe Err(PublicFailure::new("unsupported_probe_command",
++                            "png_input", false, "This runtime accepts touch, keyboard and cleanup."));
++                    }
++                    if let Err(failure) = handle_control_command(command, None, 0,
++                        &mut universal_hid, keyboard_service_id, &mut indigo_hid,
++                        &mut orientation, &mut cleanup).await {
++                        break 'probe Err(failure);
++                    }
++                }
++                outcome = &mut capture => {
++                    if let Err(failure) = outcome { break 'probe Err(failure); }
++                    break;
++                }
++            }
++        }
++    };
++    cleanup_inputs(&mut cleanup, &mut universal_hid, keyboard_service_id, &mut indigo_hid).await;
++    result
++}
++
++fn png_input_command_allowed(command: &ControlCommand) -> bool {
++    matches!(command, ControlCommand::Touch(_) | ControlCommand::Keyboard(_) |
++                     ControlCommand::ReleaseAllInput)
++}
++
++#[cfg(test)]
++mod png_input_tests {
++    use super::*;
++    #[test]
++    fn admits_gestures_keyboard_cleanup_but_not_video() {
++        for intent in [TouchIntent::Down { x: 1, y: 2 }, TouchIntent::Move { x: 2, y: 3 },
++                       TouchIntent::Up { x: 2, y: 3 }, TouchIntent::Cancel, TouchIntent::Tap { x: 1, y: 2 }] {
++            assert!(png_input_command_allowed(&ControlCommand::Touch(intent)));
++        }
++        assert!(png_input_command_allowed(&ControlCommand::Keyboard(KeyboardIntent::Tap { usage: 4, modifiers: 0 })));
++        assert!(png_input_command_allowed(&ControlCommand::ReleaseAllInput));
++        assert!(!png_input_command_allowed(&ControlCommand::VideoNegotiation));
++        assert!(!png_input_command_allowed(&ControlCommand::Rotate(RotationIntent::Left)));
++        assert!(!png_input_command_allowed(&ControlCommand::VideoControlDatagram(crate::model::VideoControlDatagram { bytes: vec![] })));
++    }
+ }
+ 
+ fn nonzero_video_ssrc(identifier: uuid::Uuid) -> u32 {
+@@ -737,7 +876,7 @@ async fn run_control_stream(
+                 let trace_label = input_trace_label(&command);
+                 if let Err(failure) = handle_control_command(
+                         command,
+-                        &video_udp,
++                        Some(&video_udp),
+                         VIDEO_SENDER_PORT,
+                         &mut universal_hid,
+                         keyboard_service_id,
+@@ -1127,7 +1266,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
+ #[allow(clippy::too_many_arguments)]
+ async fn handle_control_command(
+     command: ControlCommand,
+-    video_udp: &tcp::handle::UdpSocketHandle,
++    video_udp: Option<&tcp::handle::UdpSocketHandle>,
+     remote_video_port: u16,
+     universal_hid: &mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
+     keyboard_service_id: u64,
+@@ -1137,6 +1276,7 @@ async fn handle_control_command(
+ ) -> Result<(), PublicFailure> {
+     match command {
+         ControlCommand::VideoControlDatagram(datagram) => video_udp
++            .ok_or_else(video_control_delivery_failed)?
+             .send_to(remote_video_port, datagram.bytes)
+             .await
+             .map_err(|_| video_control_delivery_failed()),
+diff --git a/Rust/DeviceHubFFI/src/session.rs b/Rust/DeviceHubFFI/src/session.rs
+index 20420f8..77c798e 100644
+--- a/Rust/DeviceHubFFI/src/session.rs
++++ b/Rust/DeviceHubFFI/src/session.rs
+@@ -1172,7 +1172,7 @@ fn run_worker(
+     let is_control_stream = matches!(
+         &operation,
+         Operation::Remote(operation)
+-            if matches!(&operation.mode, crate::model::RemoteMode::ControlStream)
++            if matches!(&operation.mode, crate::model::RemoteMode::ControlStream | crate::model::RemoteMode::ScreenshotProbe)
+     );
+     let result = if is_control_stream {
+         Some(runtime.block_on(crate::protocol::run(
+diff --git a/Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift b/Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift
+index 6e3b033..d4431fb 100644
+--- a/Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift
++++ b/Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift
+@@ -74,6 +74,7 @@ struct DeviceHubNativeRemoteCallbacks {
+ enum DeviceHubNativeRemoteOperation: Equatable, Sendable {
+     case controlStream
+     case pairVerify
++    case screenshotProbe
+ 
+     fileprivate var nativeValue: DhRemoteOperation {
+         switch self {
+@@ -81,6 +82,8 @@ enum DeviceHubNativeRemoteOperation: Equatable, Sendable {
+             DH_REMOTE_OPERATION_CONTROL_STREAM
+         case .pairVerify:
+             DH_REMOTE_OPERATION_PAIR_VERIFY
++        case .screenshotProbe:
++            DH_REMOTE_OPERATION_SCREENSHOT_PROBE
+         }
+     }
+ 
+@@ -88,7 +91,7 @@ enum DeviceHubNativeRemoteOperation: Equatable, Sendable {
+         switch self {
+         case .controlStream:
+             true
+-        case .pairVerify:
++        case .pairVerify, .screenshotProbe:
+             false
+         }
+     }
+diff --git a/Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift b/Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift
+index 4c78fe3..762aba3 100644
+--- a/Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift
++++ b/Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift
+@@ -9,8 +9,8 @@ public extension NativeSessionClient {
+     /// Construction only validates the linked ABI. It does not read or change
+     /// pairing records, credentials, profiles, signing state, or any device.
+     @MainActor
+-    static func deviceHubLive() throws -> Self {
+-        try DeviceHubNativeSessionFactory(environment: .live).client
++    static func deviceHubLive(probeScreenshots: Bool = false) throws -> Self {
++        try DeviceHubNativeSessionFactory(environment: .live, probeScreenshots: probeScreenshots).client
+     }
+ }
+ 
+@@ -28,12 +28,13 @@ final class DeviceHubNativeSessionFactory {
+     private enum ControlOnlySessionCreation {
+         case pairing(NativePairingSessionRequest)
+         case pairVerify(NativeRemoteSessionRequest)
++        case screenshotProbe(NativeRemoteSessionRequest)
+ 
+         var generation: SessionGeneration {
+             switch self {
+             case let .pairing(request):
+                 request.generation
+-            case let .pairVerify(request):
++            case let .pairVerify(request), let .screenshotProbe(request):
+                 request.generation
+             }
+         }
+@@ -44,6 +45,8 @@ final class DeviceHubNativeSessionFactory {
+             switch self {
+             case let .pairing(request):
+                 try await executor.createPairing(request)
++            case let .screenshotProbe(request):
++                try await executor.createRemote(request, operation: .screenshotProbe)
+             case let .pairVerify(request):
+                 try await executor.createRemote(
+                     request,
+@@ -70,6 +73,7 @@ final class DeviceHubNativeSessionFactory {
+     private static let eventBufferCapacity = 64
+ 
+     private let environment: Environment
++    private let probeScreenshots: Bool
+     private let nativeCapabilities: NativeSessionCapabilities
+ 
+     var client: NativeSessionClient {
+@@ -97,7 +101,8 @@ final class DeviceHubNativeSessionFactory {
+         )
+     }
+ 
+-    init(environment: Environment) throws {
++    init(environment: Environment, probeScreenshots: Bool = false) throws {
++        self.probeScreenshots = probeScreenshots
+         let rawCapabilities = environment.functions.capabilities()
+         _ = try DeviceHubNativeABI(
+             version: environment.functions.abiVersion(),
+@@ -120,6 +125,9 @@ final class DeviceHubNativeSessionFactory {
+     private func makeRemoteSession(
+         _ request: NativeRemoteSessionRequest
+     ) async throws(NativeSessionFailure) -> NativeSession {
++        if probeScreenshots {
++            return try await makeControlOnlySession(.screenshotProbe(request))
++        }
+         let relay = DeviceHubNativeSessionRelay()
+         let videoBridge: NativeVideoEventBridge
+         do {

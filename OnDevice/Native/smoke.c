@@ -10,5 +10,7 @@ int main(void) {
     if (md_loopback_running(NULL) != 0 || md_loopback_resume(NULL) != 0) return 3;
     md_loopback_pause(NULL);
     md_loopback_stop(NULL);
+    if (md_developer_image_set_directory(NULL) != 1) return 4;
+    if (md_developer_image_status() != 0) return 5;
     return 0;
 }

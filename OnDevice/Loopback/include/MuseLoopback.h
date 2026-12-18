@@ -11,3 +11,6 @@ void md_loopback_pause(void *handle);
 int32_t md_loopback_resume(void *handle);
 // Stop once, with no concurrent calls using this handle. Joins the worker before returning.
 void md_loopback_stop(void *handle);
+// Explicit one-shot permission for developer image installation on the next connection.
+int md_developer_image_set_directory(const char *path);
+int md_developer_image_status(void);

@@ -23,7 +23,7 @@ if [[ "${1:-}" == "--sources" ]]; then exit 0; fi
 for tool in python3 rustup cargo rg xcodegen xcodebuild; do
     command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
 done
-python3 Scripts/bootstrap.py
+python3 "$root/OnDevice/Native/bootstrap.py"
 export RUSTUP_TOOLCHAIN=1.95.0
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim

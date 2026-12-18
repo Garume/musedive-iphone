@@ -22,6 +22,9 @@ enum LocalEvent: Equatable {
     var context: LocalContext? { get }
     var size: LocalInput { get }
     var clipboard: Bool { get }
+    func authorize(_ intent: ActionIntent, for context: LocalContext) async throws
+    func beforeInput(_ intent: ActionIntent) throws -> UUID
+    func afterInput(_ id: UUID, outcome: ActionOutcome) throws
     func emit(_ event: LocalEvent, for context: LocalContext) async throws
     func read(after: Date?, image: Bool, ocr: Bool, for context: LocalContext) async throws -> ([LocalLabel], Data?)
     func upload(_ data: Data, path: String) async -> Bool
@@ -39,8 +42,9 @@ enum LocalEvent: Equatable {
         guard await gate.enter(ticket) else { return ["ok": false, "error": "Busy or disconnected"] }
         defer { gate.leave() }
         do {
-            let run = LocalRun(host: host, token: token, deadline: .now + .seconds(command == "phone.run" ? 110 : 26))
-            let result = try await run.execute(command, p)
+            let run = LocalRun(host: host, token: token, deadline: .now + .seconds(110))
+            let parsed = try ActionCommand.parse(command, p, size: host.size, clipboard: host.clipboard)
+            let result = try await run.execute(parsed)
             try run.check()
             return ["ok": true, "payload": result]
         } catch {
@@ -61,15 +65,12 @@ enum LocalEvent: Equatable {
         guard valid else { throw LocalFailure("Session, screen or deadline changed") }
     }
 
-    func execute(_ command: String, _ p: JSON) async throws -> JSON {
+    func execute(_ command: ActionCommand) async throws -> JSON {
         try check()
         switch command {
-        case "device.health":
+        case .health:
             return ["backend": "cell-use", "ready": true, "width": host.size.width, "height": host.size.height]
-        case "phone.screen", "camera.capture":
-            let camera = command == "camera.capture"
-            let include = camera || (p["include_image"] as? Bool ?? true)
-            let upload = !camera && (p["upload"] as? Bool ?? true)
+        case .screen(let include, let upload, let camera):
             let (labels, jpeg) = try await host.read(after: nil, image: include || upload, ocr: !camera, for: token)
             try check()
             var data = camera ? [:] : payload(labels)
@@ -79,36 +80,23 @@ enum LocalEvent: Equatable {
                 if upload, await host.upload(jpeg, path: path) { data["vm_image_path"] = path }
             }
             return data
-        case "phone.tap":
-            guard p["long_press_ms"] == nil else { throw LocalFailure("Long press unavailable") }
-            let target = try await target(p)
+        case .tap(let requested, let twice):
+            let target = try await target(requested)
             try await deliver(target)
-            if p["double"] as? Bool == true {
+            if twice {
                 try await Task.sleep(for: .milliseconds(90))
                 try await deliver(target)
             }
-        case "phone.swipe": try await deliver(host.size.swipe(p))
-        case "phone.home": try await send(.home)
-        case "phone.back": try await back()
-        case "phone.open": try await open([p["name"] as? String ?? ""])
-        case "phone.key":
-            let keys: [String: LocalEvent] = ["enter": .enter, "backspace": .delete, "space": .space,
-                                               "tab": .tab, "esc": .escape, "cmd+a": .selectAll]
-            guard let key = keys[p["key"] as? String ?? ""] else { throw LocalFailure("Unsupported key") }
-            try await send(key)
-        case "phone.type":
-            guard p["enter"] as? Bool != true, p["clear"] as? Bool != true else {
-                throw LocalFailure("Use separate key commands and verify the field first")
-            }
-            let text = try LocalInput.text(p["text"] as? String ?? "", clipboard: host.clipboard)
-            if p["x"] != nil || p["y"] != nil || p["label"] != nil {
-                try await deliver(target(p))
-                try await settle()
-            }
+        case .swipe(let action): try await deliver(action)
+        case .home: try await send(.home)
+        case .back: try await back()
+        case .open(let name): try await open([name])
+        case .key(let key): try await send(key)
+        case .type(let text, let position):
+            if let position { try await deliver(target(position)) }
             try await type(text)
-        case "phone.run":
-            guard let plan = try? PlanText.parse(p["plan"] as? String ?? "") else { throw LocalFailure("Invalid plan") }
-            for step in plan.steps {
+        case .plan(let steps):
+            for step in steps {
                 try check()
                 switch step {
                 case .home: try await send(.home)
@@ -123,13 +111,13 @@ enum LocalEvent: Equatable {
                 }
                 try await settle()
             }
-        default: throw LocalFailure("Unsupported command")
         }
         try await settle()
         let (labels, _) = try await host.read(after: nil, image: false, ocr: true, for: token)
         var result = payload(labels)
         result["accepted"] = true
-        if command == "phone.type" { result["committed"] = false }
+        result["outcome"] = ActionOutcome.sentUnverified.rawValue
+        if case .type = command { result["committed"] = false }
         return result
     }
 
@@ -142,10 +130,11 @@ enum LocalEvent: Equatable {
         return ["texts": texts, "width": w, "height": h]
     }
 
-    func target(_ p: JSON) async throws -> PhoneAction {
-        if let name = p["label"] as? String { return try await labelTarget([name], index: p["index"]) }
-        let (x, y) = try host.size.point(p)
-        return .tap(x: x, y: y)
+    func target(_ target: ActionCommand.Target) async throws -> PhoneAction {
+        switch target {
+        case .point(let x, let y): return .tap(x: x, y: y)
+        case .label(let text, let index): return try await labelTarget([text], index: index)
+        }
     }
 
     func labelTarget(_ names: [String], index: Any? = nil, exact: Bool = false) async throws -> PhoneAction {
@@ -157,14 +146,49 @@ enum LocalEvent: Equatable {
 
     func send(_ event: LocalEvent) async throws {
         try check()
-        try await host.emit(event, for: token)
+        let intent: ActionIntent
+        switch event {
+        case .paste(let text): intent = .write(text)
+        case .enter: intent = .key("enter")
+        case .delete: intent = .key("backspace")
+        case .selectAll: intent = .key("select all")
+        case .space: intent = .key("space")
+        default: intent = .navigation
+        }
+        try await host.authorize(intent, for: token)
+        try check()
+        let id = try host.beforeInput(intent)
+        do {
+            try await host.emit(event, for: token)
+            try await settle()
+            try host.afterInput(id, outcome: .sentUnverified)
+        } catch {
+            try? host.afterInput(id, outcome: .interrupted)
+            throw error
+        }
     }
 
     func deliver(_ action: PhoneAction) async throws {
         try check()
-        try await PhoneInputDelivery.deliver(action, contextIsValid: { valid }, send: { event in
-            try await host.emit(.input(event), for: token)
-        })
+        let intent: ActionIntent
+        switch action {
+        case .tap(let x, let y): intent = .tap(x: x, y: y)
+        case .typeText(let text): intent = .write(text)
+        default: intent = .navigation
+        }
+        try await host.authorize(intent, for: token)
+        try check()
+        let id = try host.beforeInput(intent)
+        do {
+            try await PhoneInputDelivery.deliver(action, contextIsValid: { valid }, send: { event in
+                try await host.emit(.input(event), for: token)
+            })
+            try await settle()
+            try host.afterInput(id, outcome: .sentUnverified)
+        } catch {
+            try? host.afterInput(id, outcome: .interrupted)
+            throw error
+        }
     }
 
     func type(_ text: LocalInput.Text) async throws {
