@@ -105,7 +105,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         // The native pairing flow holds a system background lease for the visit to Settings.
         if case .pairing = state { return }
         if state == .idle { loopback.stop() }
-        else { stop() }
+        else { stop("操作開始前に別のアプリへ切り替えたため、接続を停止しました。戻ったら再接続し、依頼を開始するまでこのアプリを開いておいてください。") }
     }
 
     func record() async {
@@ -352,7 +352,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         recorder.stop()
         clearNote()
         muse.disconnect()
-        setup.stop()
+        setup.stop(reason)
     }
 
     var size: LocalInput { device.size }

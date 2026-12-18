@@ -107,6 +107,7 @@ import UIKit
 
     func stop() {
         cancelCheck()
+        message = ""
         if let handle { md_loopback_pause(handle) }
     }
 }

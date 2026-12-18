@@ -3,6 +3,7 @@ use std::{ffi::{c_char, CStr}, path::PathBuf, sync::{Mutex, atomic::{AtomicI32, 
 use idevice::{provider::RsdProvider, rsd::RsdHandshake, services::cryptexd::{self, Cryptex1Assets}};
 use sha2::{Digest, Sha256};
 use crate::session::PublicFailure;
+use crate::model::RemoteMode;
 
 static DIRECTORY: Mutex<Option<PathBuf>> = Mutex::new(None);
 // 0: idle, 1: armed, 2: checking/installing, 3: mounted, -1: failed.
@@ -26,7 +27,12 @@ pub unsafe extern "C" fn md_developer_image_set_directory(path: *const c_char) -
 #[unsafe(no_mangle)]
 pub extern "C" fn md_developer_image_status() -> i32 { STATUS.load(Ordering::Acquire) }
 
-pub(crate) fn take_directory() -> Option<PathBuf> { DIRECTORY.lock().ok()?.take() }
+pub(crate) fn take_directory(mode: &RemoteMode) -> Option<PathBuf> {
+    // Discovery authenticates the saved pairing but never installs anything.
+    // Its background probes must leave the user's permission for the real session.
+    if matches!(mode, RemoteMode::PairVerify) { return None; }
+    DIRECTORY.lock().ok()?.take()
+}
 
 fn failure(code: &'static str, message: &'static str) -> PublicFailure {
     PublicFailure::new(code, "developer_readiness", true, message)
@@ -117,12 +123,15 @@ mod tests {
     fn preparation_permission_is_one_shot_and_can_be_revoked() {
         let path = std::ffi::CString::new(std::env::temp_dir().to_str().unwrap()).unwrap();
         unsafe { assert_eq!(md_developer_image_set_directory(path.as_ptr()), 1); }
-        assert!(take_directory().is_some());
-        assert!(take_directory().is_none());
+        assert!(take_directory(&RemoteMode::PairVerify).is_none());
+        assert!(take_directory(&RemoteMode::PairVerify).is_none());
+        assert_eq!(md_developer_image_status(), 1);
+        assert!(take_directory(&RemoteMode::ScreenshotProbe).is_some());
+        assert!(take_directory(&RemoteMode::ScreenshotProbe).is_none());
         unsafe {
             assert_eq!(md_developer_image_set_directory(path.as_ptr()), 1);
             assert_eq!(md_developer_image_set_directory(std::ptr::null()), 1);
         }
-        assert!(take_directory().is_none());
+        assert!(take_directory(&RemoteMode::ScreenshotProbe).is_none());
     }
 }

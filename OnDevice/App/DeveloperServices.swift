@@ -49,7 +49,7 @@ struct DDICatalog: Decodable {
                 try Task.checkCancellation()
                 guard operation == id else { return }
                 downloading = false
-                progress = "取得と検証が完了しました。iPhone に接続して導入します。"
+                progress = "開発者用ファイルの取得と検証が完了しました。"
                 onPrepared?(directory)
             } catch {
                 guard operation == id else { return }

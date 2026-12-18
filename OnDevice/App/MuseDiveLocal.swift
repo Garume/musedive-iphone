@@ -261,7 +261,11 @@ private struct LocalView: View {
         case .stopping:
             ProgressView("切断中")
         case .needsAction(let issue):
-            Text(issue == .tunnel ? "接続設定を確認して、再接続してください。WireGuard では MuseDive の設定をオンにします。" : issue.message)
+            if issue == .tunnel {
+                Text("接続設定を確認して、再接続してください。WireGuard では MuseDive の設定をオンにします。")
+            } else if issue == .prepareServices {
+                Text("画面と入力を使うためのファイルの準備が必要です。下のボタンから取得・導入できます。")
+            } else { Text(issue.message) }
             if issue == .prepareServices {
                 Button("必要なファイルを取得して準備する") { session.setup.developer.prepare() }
                     .disabled(session.setup.developer.downloading || session.setup.preparing)
