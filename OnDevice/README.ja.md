@@ -1,5 +1,7 @@
 # MuseDive Local を iPhone で使う
 
+再設計の方針は [v2 の設計](Design/ARCHITECTURE.ja.md) と [移行・実機検証の手順](Design/MIGRATION.ja.md) にまとめています。v2 は設計段階です。このページは現在の実験版の導入手順です。
+
 この fork では、元の ESP32 版に加えて、iPhone 内で画面を取得し、タッチとキー入力を送る実験版を用意しています。Muse との通信、ペアリング情報の保管、音声メモ、操作プランの読み取りには MuseDive の実装を使います。入力と画面取得には [cell-use](https://github.com/Raynan00/cell-use/tree/61871a1df2ffe9850c13b599318b6c4e4292daee) を使います。実機での動作は検証中です。
 
 **GPT・Claude では Muse の登録を省けます。** GPT は ChatGPT の契約枠で使うため API キーは不要です。Claude は Anthropic の API キーを入力し、API の利用料が発生する場合があります。Muse を選んだ場合だけ、Mac を使う従来の初回登録が必要です。
