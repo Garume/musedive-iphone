@@ -127,7 +127,7 @@ enum LocalEvent: Equatable {
         let (labels, _) = try await host.read(after: nil, image: false, ocr: true, for: token)
         var result = payload(labels)
         result["accepted"] = true
-        var outcome = ActionOutcome.sentUnverified
+        var outcome: ActionOutcome = sentIDs.isEmpty ? .notSent : .sentUnverified
         if let expected, let id = sentIDs.last,
            !before.contains(where: { LocalInput.fold($0.text) == LocalInput.fold(expected) }),
            labels.filter({ LocalInput.fold($0.text) == LocalInput.fold(expected) }).count == 1 {

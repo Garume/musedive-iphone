@@ -108,4 +108,9 @@ struct RunBudget {
     let deadline: ContinuousClock.Instant
     init(seconds: Int) { deadline = .now + .seconds(seconds) }
     var expired: Bool { ContinuousClock.now >= deadline }
+    var remaining: Int {
+        let value = ContinuousClock.now.duration(to: deadline)
+        guard value > .zero else { return 0 }
+        return Int(value.components.seconds) + (value.components.attoseconds > 0 ? 1 : 0)
+    }
 }

@@ -70,7 +70,17 @@ private struct LocalView: View {
                 Section("この操作を確認してください") {
                     Text(approval.message)
                     if let image = UIImage(data: approval.image) {
-                        Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 360).privacySensitive()
+                        Image(uiImage: image).resizable()
+                            .frame(width: 160, height: 160 * image.size.height / image.size.width)
+                            .overlay {
+                                if case .tap(let x, let y, _) = approval.intent {
+                                    GeometryReader { geometry in
+                                        Circle().stroke(.red, lineWidth: 3).frame(width: 24, height: 24)
+                                            .position(x: geometry.size.width * x, y: geometry.size.height * y)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity).privacySensitive()
                     }
                     Text("承認したら対象アプリへ戻ってください。画面が変わっていたら実行しません。")
                         .font(.footnote)

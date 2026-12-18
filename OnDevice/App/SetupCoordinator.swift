@@ -55,6 +55,7 @@ import MuseLoopback
     }
 
     func stop() {
+        message = ""
         task?.cancel(); task = nil; developer.cancel(); loopback.cancelCheck()
         let id = UUID(); generation = id; preparing = false
         device.state = .stopping

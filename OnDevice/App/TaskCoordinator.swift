@@ -82,7 +82,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
 
         device.onDisconnect = { [weak self] in
             guard let self, self.busy else { return }
-            self.endGrant("画面または入力の接続が切れたため停止しました", result: .interrupted)
+            self.stop("画面または入力の接続が切れたため停止しました", result: .interrupted)
         }
         setupWatch = setup.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         muse.onInvoke = { [weak self] command, params in
@@ -90,7 +90,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
             return await self.controller.invoke(command, params)
         }
         watch = muse.$connected.removeDuplicates().dropFirst().sink { [weak self] connected in
-            if !connected, let self, self.provider == .muse, self.busy { self.endGrant("Muse の接続が切れたため停止しました") }
+            if !connected, let self, self.provider == .muse, self.busy { self.stop("Muse の接続が切れたため停止しました", result: .interrupted) }
         }
     }
 
@@ -181,7 +181,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
                 case .replied: break
                 }
             }
-        }, ended: { [weak self] reason in self?.stop(reason) })
+        }, ended: { [weak self] reason in self?.stop(reason, result: .interrupted) })
     }
 
     private func waitForMuseApp(_ id: UUID) {
@@ -237,7 +237,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
 
     func inputUncertain(for token: LocalContext) {
         guard grant == token.grant else { return }
-        stop("入力の到達を確認できないため停止しました。画面を確認してから再開してください。", result: .interrupted) }
+        stop("操作が途中で止まりました。画面を確認してから新しく依頼してください。", result: .interrupted) }
 
     func beforeInput(_ intent: ActionIntent) throws -> UUID {
         guard busy, let history else { throw LocalFailure("操作が停止しています") }

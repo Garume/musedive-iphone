@@ -32,9 +32,10 @@ import UIKit
             guard shortTask != .invalid else { ended("バックグラウンド実行を開始できませんでした"); return }
             budget = RunBudget(seconds: 25)
             timer = Task { [weak self] in
-                for seconds in (1...25).reversed() {
+                for _ in 0..<25 {
                     guard self?.id == name, !Task.isCancelled else { return }
-                    tick(seconds)
+                    guard let remaining = self?.budget?.remaining, remaining > 0 else { break }
+                    tick(remaining)
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 }
                 if self?.id == name { ended("再署名後の短時間モードが終了しました") }
@@ -57,10 +58,10 @@ import UIKit
                 }
                 job.progress.totalUnitCount = 10
                 self.timer = Task { [weak self] in
-                    for seconds in (1...120).reversed() {
+                    for _ in 0..<120 {
                         guard let self, self.id == name, !Task.isCancelled else { return }
                         if !self.active { break }
-                        tick(seconds)
+                        tick(self.budget?.remaining ?? 0)
                         do { try await Task.sleep(for: .seconds(1)) } catch { return }
                     }
                     if self?.id == name { ended("操作時間が終了しました") }
