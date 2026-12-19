@@ -357,7 +357,9 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         }
         message = "対象アプリに戻ってください。画面を確認してから一回だけ実行します。"
         try await waitForTarget(token.grant)
-        try await Task.sleep(for: .seconds(1)) // Let the notification/banner dismiss before observing.
+        // A PNG delivered just after the reply can still contain the expanded
+        // notification. Allow it to close before asking for a new observation.
+        try await Task.sleep(for: .milliseconds(2500))
         guard grant == token.grant, window.active else { throw CancellationError() }
         let (currentLabels, current) = try await read(after: Date(), image: true, ocr: true, for: token)
         approval = nil
@@ -368,7 +370,10 @@ final class TaskCoordinator: ObservableObject, LocalHost {
             values.filter { $0.rect.midY > 0.1 && $0.rect.midY < 0.96 }
                 .map { LocalInput.fold($0.text) }.sorted()
         }
-        guard let current, Self.similar(image, current, target: target), stableText(labels) == stableText(currentLabels) else {
+        let imageMatches = current.map { Self.similar(image, $0, target: target) } ?? false
+        let labelsMatch = stableText(labels) == stableText(currentLabels)
+        device.trace("approval.image=\(imageMatches) labels=\(labelsMatch)")
+        guard imageMatches, labelsMatch else {
             throw UserHandoff("承認した操作の対象や画面が変わったため実行しませんでした。新しく依頼してください。")
         }
     }
