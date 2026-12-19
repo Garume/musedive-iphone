@@ -22,3 +22,11 @@
 - 通話、ロック、Wi-Fi 切断、アプリの終了後の接続復帰と、古い操作の再送がないこと。
 
 この環境から利用者の iPhone を直接操作して検証する接続はありません。模擬試験やビルド成功を実機成功と報告しません。確認するときは端末、OS、署名方法、ソースのコミットを記録します。
+
+### 2026-12-20 既存配布版での再現と Home の修正
+
+USB 接続の iPhone 16 / iOS 27.3 で、インストール済みアプリを XCTest から activate し、電卓の例と「依頼を開始」をタップした。開始後の5回の観測で MuseDive は前面、電卓は suspended。依頼画面に「接続中・続けて依頼できます」と「接続が切れたため依頼を停止しました」が同時に表示された。旧版のバイナリのコミットとネイティブ終了コードは未取得。
+
+NativeInput の Home は HardwareButton(Home, Tap) に変換される。従来の png_input_command_allowed はこれを拒否し、unsupported_probe_command でセッションを終了する。Home の単発だけを許可し、独立した接続の120秒タイマーを削除。ControlWindow の依頼期限は維持する。
+
+修正版の統合ログは subsystem MuseDiveLocal、category Session。phase は active=0、inactive=1、background=2。lastFrameUnix の 0 はフレーム未保持。returned は送信 API の復帰で、実際の操作結果は次の画面で別途確認する。

@@ -7,6 +7,7 @@ import UIKit
 @MainActor final class SessionKeeper: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var message = ""
+    var playing: Bool { player?.isPlaying == true }
     private var player: AVAudioPlayer?
     private var watches: [AnyCancellable] = []
     private var wanted = false

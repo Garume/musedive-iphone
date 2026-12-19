@@ -127,9 +127,11 @@ final class TaskCoordinator: ObservableObject, LocalHost {
             Task { await self.start() }
         }
 
+        device.audioPlaying = { [weak self] in self?.keeper.playing == true }
         device.onDisconnect = { [weak self] in
             guard let self, self.busy else { return }
-            self.finishTask("接続が切れたため依頼を停止しました。接続を自動で復帰します。実行済みの入力は繰り返しません。", result: .interrupted)
+            let reason = self.state == .checkingReadiness ? "画面または入力の準備が一時的に整わなくなった" : "接続状態が変わった"
+            self.finishTask("\(reason)ため依頼を停止しました。実行済みの入力は繰り返しません。", result: .interrupted)
         }
         setupWatch = setup.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         muse.onInvoke = { [weak self] command, params in
@@ -186,6 +188,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
     }
 
     func backgrounded() {
+        device.trace("background")
         guard !listening else { return }
         setup.allowRecovery(setup.standby && keeper.running && UIApplication.shared.isProtectedDataAvailable)
     }
@@ -308,6 +311,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
     }
 
     func foregrounded() {
+        device.trace("foreground")
         restoreStandby()
         guard busy, driving else { return }
         paused = true

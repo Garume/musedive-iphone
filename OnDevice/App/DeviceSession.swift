@@ -7,10 +7,43 @@ import DeviceHubTransport
 import Combine
 import UIKit
 import Vision
+import OSLog
+
+private extension PhoneConnectionState {
+    var diagnostic: String {
+        switch self {
+        case .pairing: "pairing"
+        case .chooseDevice: "chooseDevice"
+        case .needsAction(let issue): "needsAction.\(issue)"
+        case .idle: "idle"
+        case .startingTunnel: "startingTunnel"
+        case .pairingRequired: "pairingRequired"
+        case .connecting: "connecting"
+        case .checkingReadiness: "checkingReadiness"
+        case .ready: "ready"
+        case .stopping: "stopping"
+        }
+    }
+}
 
 /// The only owner of the native connection, frames and input conversion.
 @MainActor final class DeviceSession: ObservableObject {
-    @Published var state: PhoneConnectionState = .idle
+    @Published var state: PhoneConnectionState = .idle {
+        didSet {
+            if state != oldValue { trace("\(oldValue.diagnostic)->\(state.diagnostic)") }
+        }
+    }
+    private let log = Logger(subsystem: "MuseDiveLocal", category: "Session")
+    private var sequence = 0
+    var audioPlaying: () -> Bool = { false }
+
+    // Only fixed labels and numbers. Never serialize events, errors or pairing values.
+    func trace(_ label: String) {
+        let received = frame?.metadata.receivedAt.timeIntervalSince1970 ?? 0
+        let phase = UIApplication.shared.applicationState.rawValue
+        let playing = audioPlaying()
+        log.notice("MDSession \(label, privacy: .public) phase=\(phase) audio=\(playing) lastFrameUnix=\(received)")
+    }
     private var connection: CellUseConnection?
     private var frame: RemoteDisplayFrame?
     var onDisconnect: (() -> Void)?
@@ -40,6 +73,7 @@ import Vision
     }
 
     func disconnect() async {
+        trace("disconnect.request")
         frame = nil
         let old = connection
         connection = nil
@@ -67,7 +101,17 @@ import Vision
             guard board.string == text else { throw LocalFailure("Clipboard write unconfirmed") }
         }
         let command = event.native(for: token)
-        try await connection.send(command, generation: token.generation)
+        sequence += 1
+        let id = sequence
+        let kind = event == .home ? "home" : "input"
+        trace("\(kind).send #\(id)")
+        do {
+            try await connection.send(command, generation: token.generation)
+            trace("\(kind).returned #\(id)")
+        } catch {
+            trace("\(kind).failed #\(id) code=\((error as NSError).code)")
+            throw error
+        }
     }
 
     func read(after: Date?, image: Bool, ocr: Bool, for token: LocalContext, valid: @escaping @MainActor () -> Bool) async throws -> ([LocalLabel], Data?) {

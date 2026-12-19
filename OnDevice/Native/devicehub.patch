@@ -799,7 +799,7 @@ index 0000000..b0aca6f
 +    }
 +}
 diff --git a/Rust/DeviceHubFFI/src/protocol.rs b/Rust/DeviceHubFFI/src/protocol.rs
-index 62f4d7c..800e0cf 100644
+index 62f4d7c..1616392 100644
 --- a/Rust/DeviceHubFFI/src/protocol.rs
 +++ b/Rust/DeviceHubFFI/src/protocol.rs
 @@ -227,6 +227,10 @@ async fn run_remote(
@@ -875,7 +875,7 @@ index 62f4d7c..800e0cf 100644
      emitter.phase(
          DhConnectionPhase::CapturingScreenshot,
          DhSessionState::Connected,
-@@ -494,7 +531,109 @@ async fn capture_screenshot(
+@@ -494,7 +531,120 @@ async fn capture_screenshot(
              "The target returned an invalid PNG screenshot.",
          )
      })?;
@@ -912,8 +912,7 @@ index 62f4d7c..800e0cf 100644
 +    controls.enable_input();
 +    emitter.input_ready()?;
 +    let mut cleanup = InputCleanupState::default();
-+    let deadline = tokio::time::sleep(Duration::from_secs(120));
-+    tokio::pin!(deadline);
++    // Standby ends on cancellation, service failure or control channel closure.
 +    let result = 'probe: loop {
 +        let capture = async {
 +            let dimensions = capture_screenshot(readiness, adapter, handshake, emitter).await?;
@@ -935,16 +934,15 @@ index 62f4d7c..800e0cf 100644
 +            tokio::select! {
 +                biased;
 +                _ = cancellation.changed() => break 'probe Ok(()),
-+                _ = &mut deadline => break 'probe Ok(()),
 +                command = controls.receive() => {
 +                    let Some(command) = command else {
 +                        break 'probe Err(PublicFailure::new("control_channel_closed",
 +                            "png_input", false, "The input channel closed."));
 +                    };
-+                    // The PNG runtime admits touch, keyboard and cleanup only.
++                    // The PNG runtime admits touch, keyboard, Home tap and cleanup only.
 +                    if !png_input_command_allowed(&command) {
 +                        break 'probe Err(PublicFailure::new("unsupported_probe_command",
-+                            "png_input", false, "This runtime accepts touch, keyboard and cleanup."));
++                            "png_input", false, "This runtime accepts touch, keyboard, Home tap and cleanup."));
 +                    }
 +                    if let Err(failure) = handle_control_command(command, None, 0,
 +                        &mut universal_hid, keyboard_service_id, &mut indigo_hid,
@@ -965,12 +963,25 @@ index 62f4d7c..800e0cf 100644
 +
 +fn png_input_command_allowed(command: &ControlCommand) -> bool {
 +    matches!(command, ControlCommand::Touch(_) | ControlCommand::Keyboard(_) |
-+                     ControlCommand::ReleaseAllInput)
++                     ControlCommand::HardwareButton(crate::model::HardwareButtonIntent {
++                         button: DhHardwareButton::Home, phase: DhButtonPhase::Tap,
++                     }) | ControlCommand::ReleaseAllInput)
 +}
 +
 +#[cfg(test)]
 +mod png_input_tests {
 +    use super::*;
++    #[test]
++    fn only_home_tap_is_admitted_among_hardware_buttons() {
++        let allowed = |button, phase| png_input_command_allowed(
++            &ControlCommand::HardwareButton(crate::model::HardwareButtonIntent { button, phase })
++        );
++        assert!(allowed(DhHardwareButton::Home, DhButtonPhase::Tap));
++        assert!(!allowed(DhHardwareButton::Home, DhButtonPhase::Down));
++        assert!(!allowed(DhHardwareButton::Home, DhButtonPhase::Up));
++        assert!(!allowed(DhHardwareButton::Lock, DhButtonPhase::Tap));
++    }
++
 +    #[test]
 +    fn admits_gestures_keyboard_cleanup_but_not_video() {
 +        for intent in [TouchIntent::Down { x: 1, y: 2 }, TouchIntent::Move { x: 2, y: 3 },
@@ -986,7 +997,7 @@ index 62f4d7c..800e0cf 100644
  }
  
  fn nonzero_video_ssrc(identifier: uuid::Uuid) -> u32 {
-@@ -737,7 +876,7 @@ async fn run_control_stream(
+@@ -737,7 +887,7 @@ async fn run_control_stream(
                  let trace_label = input_trace_label(&command);
                  if let Err(failure) = handle_control_command(
                          command,
@@ -995,7 +1006,7 @@ index 62f4d7c..800e0cf 100644
                          VIDEO_SENDER_PORT,
                          &mut universal_hid,
                          keyboard_service_id,
-@@ -1127,7 +1266,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
+@@ -1127,7 +1277,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
  #[allow(clippy::too_many_arguments)]
  async fn handle_control_command(
      command: ControlCommand,
@@ -1004,7 +1015,7 @@ index 62f4d7c..800e0cf 100644
      remote_video_port: u16,
      universal_hid: &mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
      keyboard_service_id: u64,
-@@ -1137,6 +1276,7 @@ async fn handle_control_command(
+@@ -1137,6 +1287,7 @@ async fn handle_control_command(
  ) -> Result<(), PublicFailure> {
      match command {
          ControlCommand::VideoControlDatagram(datagram) => video_udp
@@ -1012,7 +1023,7 @@ index 62f4d7c..800e0cf 100644
              .send_to(remote_video_port, datagram.bytes)
              .await
              .map_err(|_| video_control_delivery_failed()),
-@@ -1862,6 +2002,23 @@ async fn verify_developer_readiness(
+@@ -1862,6 +2013,23 @@ async fn verify_developer_readiness(
      provider: &mut impl RsdProvider,
      handshake: &mut RsdHandshake,
  ) -> Result<DeveloperReady, PublicFailure> {
@@ -1036,7 +1047,7 @@ index 62f4d7c..800e0cf 100644
      let service_name = ImageMounter::rsd_service_name();
      if !handshake.services.contains_key(service_name.as_ref()) {
          return Err(developer_image_unavailable());
-@@ -3113,6 +3270,41 @@ mod tests {
+@@ -3113,6 +3281,41 @@ mod tests {
          assert!(!failure.retryable);
      }
  
