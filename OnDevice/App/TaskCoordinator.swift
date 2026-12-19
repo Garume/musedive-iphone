@@ -412,12 +412,16 @@ final class TaskCoordinator: ObservableObject, LocalHost {
                 try await self.waitForTarget(id)
                 try await Task.sleep(for: .seconds(1))
                 self.notices.status("依頼を実行中です。通知から停止できます。", running: true)
+                let readyBy = ContinuousClock.now + .seconds(2)
+                while self.grant == id, self.context == nil, ContinuousClock.now < readyBy {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
                 guard self.grant == id, let token = self.context else { throw LocalFailure("接続を確認してください") }
                 let first = Date()
                 var firstFrame = true
                 @MainActor func capture() async throws -> Data {
                     try await self.waitForTarget(id)
-                    guard self.context == token else { throw LocalFailure("操作を停止しました") }
+                    guard self.grant == id, self.window.active else { throw LocalFailure("操作を停止しました") }
                     let (_, jpeg) = try await self.read(after: firstFrame ? first : nil, image: true, ocr: false, for: token)
                     firstFrame = false
                     guard self.context == token, let jpeg else { throw LocalFailure("画面を取得できませんでした") }

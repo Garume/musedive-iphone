@@ -79,7 +79,7 @@ private extension PhoneConnectionState {
             guard wasReady || pending else { return }
             guard next == .checkingReadiness else { self.onDisconnect?(); return }
             self.readinessLoss = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard let self, !Task.isCancelled, self.state == .checkingReadiness else { return }
                 self.readinessLoss = nil
                 self.onDisconnect?()
@@ -162,14 +162,26 @@ private extension PhoneConnectionState {
     }
 
     func read(after: Date?, image: Bool, ocr: Bool, for token: LocalContext, valid: @escaping @MainActor () -> Bool) async throws -> ([LocalLabel], Data?) {
-        let until = ContinuousClock.now + .seconds(2)
-        while let after, let frame, frame.metadata.receivedAt < after, ContinuousClock.now < until {
-            guard valid() && matches(token) else { throw LocalFailure("Screen changed") }
+        // The old frame can expire while waiting for the first post-action
+        // capture. Wait only for observation, never repeat the preceding input.
+        let until = ContinuousClock.now + .seconds(4)
+        while !matches(token) || (frame?.metadata.receivedAt ?? .distantPast) < (after ?? .distantPast) {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < until, state.isReady || readinessLoss != nil,
+                  UIApplication.shared.isProtectedDataAvailable else {
+                throw LocalFailure("新しい画面を取得できなかったため停止しました")
+            }
+            if let frame {
+                guard frame.metadata.generation.rawValue == token.generation,
+                      frame.metadata.orientation == .portrait,
+                      frame.image.width == token.pixelsWide, frame.image.height == token.pixelsHigh else {
+                    throw LocalFailure("画面の向きか接続が変わったため停止しました")
+                }
+            }
             try await Task.sleep(for: .milliseconds(50))
         }
-        guard valid() && matches(token), let frame, frame.metadata.receivedAt >= (after ?? .distantPast) else {
-            throw LocalFailure("No fresh frame")
-        }
+        try Task.checkCancellation()
+        guard valid(), matches(token), let frame else { throw LocalFailure("操作を停止しました") }
         let result = try await Task.detached(priority: .userInitiated) {
             let cg = frame.image
             var items: [LocalLabel] = []
