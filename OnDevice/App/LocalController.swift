@@ -263,9 +263,7 @@ enum LocalEvent: Equatable {
     }
 
     func open(_ names: [String]) async throws {
-        guard let name = names.first, !LocalInput.fold(name).isEmpty else { throw LocalFailure("Missing app name") }
-        let searchName = host.clipboard ? name : (names.first { $0.allSatisfy(\.isASCII) } ?? name)
-        let query = try LocalInput.text(PlanText.searchQuery(for: [searchName]) ?? searchName, clipboard: host.clipboard)
+        let query = try LocalAppNames.query(names, clipboard: host.clipboard)
         try await send(.home)
         try await settle()
         try await send(.search)

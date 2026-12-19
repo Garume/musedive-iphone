@@ -5,7 +5,7 @@ struct AskMuseDiveIntent: AppIntent {
     static var description = IntentDescription("MuseDive を開いて接続を準備し、依頼を開始します。画面を設定済みの AI に送信して操作します。")
     static var openAppWhenRun = true
     @Parameter(title: "依頼する内容") var request: String
-    static var parameterSummary: some ParameterSummary { Summary("MuseDive に \(.$request) を依頼") }
+    static var parameterSummary: some ParameterSummary { Summary("MuseDive に \(\.$request) を依頼") }
 
     @MainActor func perform() async throws -> some IntentResult {
         TaskCoordinator.shared.receiveShortcut(request)

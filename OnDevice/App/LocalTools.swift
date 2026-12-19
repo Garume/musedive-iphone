@@ -65,6 +65,12 @@ enum LocalAppNames {
         guard let group = builtins.first(where: { $0.map(LocalInput.fold).contains(LocalInput.fold(name)) }) else { return [name] }
         return [name] + group.filter { LocalInput.fold($0) != LocalInput.fold(name) }
     }
+
+    static func query(_ names: [String], clipboard: Bool) throws -> LocalInput.Text {
+        guard let name = names.first, !LocalInput.fold(name).isEmpty else { throw LocalFailure("Missing app name") }
+        let searchName = clipboard ? name : (names.first { $0.allSatisfy(\.isASCII) } ?? name)
+        return try LocalInput.text(PlanText.searchQuery(for: [searchName]) ?? searchName, clipboard: clipboard)
+    }
 }
 
 struct LocalInput {

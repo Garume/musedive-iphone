@@ -46,7 +46,7 @@ enum ActionCommand {
         case "phone.back": return .back
         case "phone.open":
             guard let name = p["name"] as? String, !LocalInput.fold(name).isEmpty, name.count <= 100 else { throw LocalFailure("Missing app name") }
-            _ = try LocalInput.text(PlanText.searchQuery(for: [name]) ?? name, clipboard: clipboard)
+            _ = try LocalAppNames.query(LocalAppNames.variants(name), clipboard: clipboard)
             return .open(name)
         case "phone.key":
             let keys: [String: LocalEvent] = ["enter": .enter, "backspace": .delete, "space": .space,
