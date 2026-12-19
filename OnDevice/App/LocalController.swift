@@ -45,6 +45,11 @@ enum LocalEvent: Equatable {
         let run = ActionExecutor(host: host, token: token, deadline: .now + .seconds(110))
         do {
             let parsed = try ActionCommand.parse(command, p, size: host.size, clipboard: host.clipboard)
+            if let raw = p["confirmation"] {
+                guard let text = raw as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      text.count <= 500 else { throw LocalFailure("Invalid confirmation") }
+                run.confirmation = text
+            }
             let expected = p["expect_text"] as? String
             if p["expect_text"] != nil && (expected == nil || expected!.isEmpty || expected!.count > 200) {
                 throw LocalFailure("Invalid expected text")
@@ -68,6 +73,7 @@ enum LocalEvent: Equatable {
     let token: LocalContext
     let deadline: ContinuousClock.Instant
     private var sentIDs: [UUID] = []
+    var confirmation: String?
     var sentInput: Bool { !sentIDs.isEmpty }
     init(host: any LocalHost, token: LocalContext, deadline: ContinuousClock.Instant) {
         self.host = host; self.token = token; self.deadline = deadline
@@ -76,6 +82,12 @@ enum LocalEvent: Equatable {
     var valid: Bool { host.context == token && !Task.isCancelled && ContinuousClock.now < deadline }
     func check() throws {
         guard valid else { throw LocalFailure("Session, screen or deadline changed") }
+    }
+
+    func authorize(_ intent: ActionIntent) async throws {
+        let reviewed = confirmation.map { ActionIntent.reviewed(intent, $0) } ?? intent
+        try await host.authorize(reviewed, for: token)
+        confirmation = nil
     }
 
     func execute(_ command: ActionCommand, expected: String?) async throws -> JSON {
@@ -174,7 +186,7 @@ enum LocalEvent: Equatable {
         case .space: intent = .key("space")
         default: intent = .navigation
         }
-        try await host.authorize(intent, for: token)
+        try await authorize(intent)
         try check()
         let id = try host.beforeInput(intent)
         sentIDs.append(id)
@@ -196,7 +208,7 @@ enum LocalEvent: Equatable {
         case .typeText(let text): intent = .write(text)
         default: intent = .navigation
         }
-        try await host.authorize(intent, for: token)
+        try await authorize(intent)
         try check()
         let id = try host.beforeInput(intent)
         sentIDs.append(id)
@@ -219,7 +231,7 @@ enum LocalEvent: Equatable {
         let value: String
         switch text { case .keys(let chunks): value = chunks.joined(); case .paste(let string): value = string }
         let intent = ActionIntent.write(value)
-        try await host.authorize(intent, for: token)
+        try await authorize(intent)
         try check()
         let id = try host.beforeInput(intent)
         sentIDs.append(id)

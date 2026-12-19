@@ -8,18 +8,31 @@ import UIKit
     private var job: BGContinuedProcessingTask?
     private var timer: Task<Void, Never>?
     private var budget: RunBudget?
+    private var standbyLease = false
     var shortMode: Bool {
         let bundle = Bundle.main.bundleIdentifier ?? ""
         let allowed = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
         return !allowed.contains(bundle + ".musedive.*")
     }
     private var shortTask = UIBackgroundTaskIdentifier.invalid
-    var active: Bool { (job != nil || shortTask != .invalid) && budget?.expired == false }
+    var active: Bool { (standbyLease || job != nil || shortTask != .invalid) && budget?.expired == false }
 
-    func begin(tick: @escaping (Int) -> Void, ended: @escaping (String) -> Void) {
+    func begin(keepAlive: Bool = false, tick: @escaping (Int) -> Void, ended: @escaping (String) -> Void) {
         guard id == nil, let bundle = Bundle.main.bundleIdentifier else { return }
         let name = bundle + ".musedive." + UUID().uuidString
         id = name
+        if keepAlive {
+            standbyLease = true
+            budget = RunBudget(seconds: 600)
+            timer = Task { [weak self] in
+                while let self, self.id == name, !Task.isCancelled, self.active {
+                    tick(self.budget?.remaining ?? 0)
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+                if self?.id == name { ended("依頼の上限時間に達しました。接続を保って次の依頼を待ちます。") }
+            }
+            return
+        }
         // Re-signing can change the bundle ID without rewriting Info.plist.
         // Avoid submitting an unpermitted identifier. Use only iOS-granted time.
         let allowed = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
@@ -97,6 +110,7 @@ import UIKit
         timer?.cancel()
         timer = nil
         budget = nil
+        standbyLease = false
         if shortTask != .invalid {
             UIApplication.shared.endBackgroundTask(shortTask)
             shortTask = .invalid

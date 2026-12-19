@@ -122,7 +122,7 @@ import DeviceHubCore
         check(try openAI.decision(response) == .tap(0.5,0.25), "Responses parser")
         check(try claude.decision(claudeReply) == .tap(0.5,0.25), "Messages parser")
         for bad in [#"{"action":"tap","x":true,"y":2}"#, #"{"action":"tap","x":1000,"y":2}"#,
-                    #"{"action":"run","plan":"HOME"}"#, #"{"action":"type","text":"hi\n"}"#,
+                    #"{"action":"run","plan":"HOME"}"#, #"{"action":"type","text":"hi\u0000"}"#,
                     #"{"action":"home","other":"unexpected"}"#, "not json"] {
             check((try? DirectAction.parse(bad)) == nil, "reject invalid action")
         }
@@ -140,6 +140,7 @@ import DeviceHubCore
         check(result == nil && calls == 1, "reject a stale screenshot")
         count += try ChatGPTTests.run()
         count += try await V2Tests.run()
+        count += try await ContinuityTests.run()
         let clientKey = Data(repeating: 7, count: 32).base64EncodedString()
         let peerKey = Data(repeating: 9, count: 32).base64EncodedString()
         let config = try LoopbackConfiguration(clientPrivateKey: clientKey, serverPublicKey: peerKey).text

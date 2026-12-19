@@ -32,8 +32,9 @@ import Vision
         link.onFrame = { [weak self] in self?.frame = $0 }
         link.onStateChange = { [weak self] next in
             guard let self else { return }
+            let wasReady = self.state.isReady
             self.state = next
-            if !next.isReady { self.frame = nil; self.onDisconnect?() }
+            if !next.isReady { self.frame = nil; if wasReady { self.onDisconnect?() } }
         }
         if pair { link.pair() } else { link.connect(deviceID: deviceID) }
     }

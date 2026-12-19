@@ -39,8 +39,8 @@ import Foundation
         check(host.events.count == before, "invalid expectations rejected before input")
         let dangerous = [LocalLabel(text: "削除", rect: CGRect(x: 0, y: 0, width: 1, height: 1))]
         check(ActionPolicy.review(.tap(x: 0.5, y: 0.5), labels: dangerous) != nil, "delete requires review")
-        check(ActionPolicy.review(.tap(x: 0.5, y: 0.5), labels: []) != nil, "unidentified coordinate requires review")
-        check(ActionPolicy.review(.write("test"), labels: []) != nil, "typing requires review even without OCR")
+        check(ActionPolicy.review(.tap(x: 0.5, y: 0.5), labels: []) == nil, "ordinary icon navigation uses the task grant")
+        check(ActionPolicy.review(.write("test"), labels: []) == nil, "ordinary drafting uses the task grant")
         check(ActionPolicy.review(.key("enter"), labels: []) != nil, "submit key requires review")
         check(ActionPolicy.review(.navigation, labels: dangerous) == nil, "scrolling is not blocked by incidental text")
         let approved = ApprovalGate()

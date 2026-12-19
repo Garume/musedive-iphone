@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 @main
 struct MuseDiveLocal: App {
-    @StateObject private var session = TaskCoordinator()
+    @StateObject private var session = TaskCoordinator.shared
     var body: some Scene {
         WindowGroup {
             LocalView(session: session, muse: session.muse, chatGPT: session.chatGPT, loopback: session.loopback)
@@ -20,6 +20,7 @@ private struct LocalView: View {
     @State private var confirming = false
     @State private var importing = false
     @State private var tab = 0
+    @State private var acceptedProvider: Provider?
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -31,6 +32,8 @@ private struct LocalView: View {
             NavigationStack { historyView.navigationTitle("履歴") }
                 .tabItem { Label("履歴", systemImage: "clock") }.tag(2)
         }
+        .task { session.foregrounded() }
+        .onChange(of: session.shortcutRevision) { tab = 0 }
         .task(id: chatGPT.selected) { await chatGPT.restoreModelsIfNeeded() }
         .onChange(of: phase) { _, next in
             if next == .active { session.foregrounded() }
@@ -38,7 +41,13 @@ private struct LocalView: View {
         }
         .confirmationDialog("\(session.provider.recipient) に画面を送信して操作を始めますか？",
                             isPresented: $confirming, titleVisibility: .visible) {
-            Button("開始する") { Task { await session.start() } }
+            Button("開始する") { acceptedProvider = session.provider; Task { await session.start() } }
+            if !session.clipboard {
+                Button("日本語の貼り付けも許可して開始") {
+                    session.clipboard = true; acceptedProvider = session.provider
+                    Task { await session.start() }
+                }
+            }
             Button("キャンセル", role: .cancel) {}
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
@@ -59,12 +68,17 @@ private struct LocalView: View {
     private var taskView: some View {
         List {
             Section {
-                Text(session.provider == .muse ? "Muse に依頼して、この iPhone を操作します。" : "依頼を書いて開始し、操作したいアプリに切り替えてください。")
+                Text(session.provider == .muse ? "Muse に依頼して、この iPhone を操作します。" : "やってほしいことを書いて開始します。接続は自動で準備し、終了後も次の依頼を待ちます。")
+                if session.setup.standby {
+                    Label(session.state.isReady ? "接続中・続けて依頼できます" : "接続を準備しています", systemImage: session.state.isReady ? "checkmark.circle.fill" : "arrow.clockwise")
+                        .foregroundStyle(session.state.isReady ? .green : .secondary)
+                }
+                if !session.keeper.message.isEmpty { Text(session.keeper.message).font(.footnote) }
                 if !session.message.isEmpty { Text(session.message).foregroundStyle(.secondary) }
                 if session.busy {
                     Text("残り \(session.remaining) 秒・入力後の画面を確認 \(session.completedActions) 回")
                         .monospacedDigit()
-                    Button("操作と接続を停止", role: .destructive) { session.stop() }
+                    Button("この依頼を停止", role: .destructive) { session.finishTask() }
                 }
             }
             if let approval = session.approval {
@@ -83,10 +97,10 @@ private struct LocalView: View {
                             }
                             .frame(maxWidth: .infinity).privacySensitive()
                     }
-                    Text("承認したら対象アプリへ戻ってください。画面が変わっていたら実行しません。")
+                    Text("対象アプリにいる場合は、通知を長押しして許可できます。ここで許可した場合は対象アプリへ戻ってください。")
                         .font(.footnote)
                     Button("この一回を許可する") { session.approve(true) }
-                    Button("実行せず停止", role: .destructive) { session.stop("本人が操作を中止しました", result: .needsUser) }
+                    Button("実行せず停止", role: .destructive) { session.finishTask("本人が操作を中止しました", result: .needsUser) }
                 }
             }
             if !session.busy {
@@ -94,14 +108,29 @@ private struct LocalView: View {
                     if session.provider == .muse { museControls }
                     else {
                         TextField("例　この画面の英語を日本語に訳して", text: $session.goal, axis: .vertical).lineLimit(3...8)
-                        Button("最初の動作確認：画面を説明する") { session.goal = "この画面に何が表示されているか、日本語で短く説明してください。画面の操作はしないでください。" }
+                        Button("画面を説明する") { session.startOnHome = false; session.goal = "この画面に何が表示されているか、日本語で短く説明してください。画面の操作はしないでください。" }
                     }
-                    Button(session.provider == .muse ? "Muse の依頼を開始" : "依頼を開始") { confirming = true }
+                    if session.provider != .muse {
+                        Button("操作を試す：電卓で 12 × 3") {
+                            session.startOnHome = true
+                            session.goal = "電卓アプリを開いて 12 × 3 を計算し、結果を画面で確認して教えてください。"
+                        }
+                        Picker("開始する場所", selection: $session.startOnHome) {
+                            Text("ホームから自動で始める").tag(true)
+                            Text("自分で対象アプリに切り替える").tag(false)
+                        }
+                        Toggle("日本語などの貼り付けを許可", isOn: $session.clipboard)
+                    }
+                    Button(session.provider == .muse ? "Muse の依頼を開始" : "依頼を開始") {
+                        if acceptedProvider == session.provider { Task { await session.start() } }
+                        else { confirming = true }
+                    }
                         .disabled(!session.canStart)
                     if let reason = session.startBlockReason {
                         Text(reason).font(.footnote).foregroundStyle(.secondary)
                     }
-                    if !session.state.isReady { Button("iPhone の準備を開く") { tab = 1 } }
+                    if !session.state.isReady { Text("開始時に自動で接続します。初回の準備が必要な場合は設定で案内します。").font(.footnote)
+                        Button("iPhone の準備を開く") { tab = 1 } }
                     else if session.provider == .openAI, !chatGPT.ready {
                         if chatGPT.account?.tokens != nil {
                             Button("モデル一覧を更新") { Task { await chatGPT.refreshModels() } }
@@ -110,8 +139,9 @@ private struct LocalView: View {
                     }
                 }
                 Section {
-                    Text("画面画像は選んだ AI に送られます。アプリに戻ると停止します。確認が必要な入力は、戻って内容を確認してから続けます。")
-                    Text(session.window.shortMode ? "現在の署名では最長25秒の短時間モードです。" : "一回の依頼は最長120秒、AI の判断は最大10回です。iOS により途中で終了する場合があります。")
+                    Text("画面画像は選んだ AI に送られます。通常のタップと入力は続けて実行します。送信・購入・削除などは通知またはアプリで確認します。日本語の貼り付けはクリップボードを上書きします。")
+                    Text(session.keeper.running ? "一回の依頼は最長10分、AI の判断は最大40回です。終了後も接続を保ちます。" : "待機を維持できないときは iOS が許可する時間だけ実行します。アプリを開くと接続を復帰します。")
+                    Text("アプリに戻ると操作を一時停止し、対象アプリに戻ると画面を確認して続けます。入力の途中で中断した場合は、その依頼を終了します。")
                 }.font(.footnote).foregroundStyle(.secondary)
             }
         }.scrollDismissesKeyboard(.interactively)
@@ -132,7 +162,7 @@ private struct LocalView: View {
                 }
             }.disabled(session.busy)
             Section("2　この iPhone の準備") {
-                if session.state == .idle {
+                if session.state == .idle && !session.setup.recovering {
                     Picker("接続用アプリ", selection: $loopback.mode) {
                         ForEach(LocalLoopback.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.disabled(loopback.checking)
@@ -157,9 +187,16 @@ private struct LocalView: View {
                     Button("準備と接続を停止", role: .destructive) { session.stop() }
                 }
             }.disabled(session.busy)
-            Section("3　文字入力") {
+            Section("3　接続の待機") {
+                Toggle("続けて依頼できるように待機", isOn: Binding(get: { session.setup.standby }, set: { enabled in
+                    if enabled { session.connect() } else { session.stop() }
+                }))
+                Text("待機中は無音の再生で接続を維持します。位置情報やマイクは使いません。電池を消費するため、使い終わったらオフにしてください。ロックや通話で操作が中断した場合、入力を繰り返さず接続だけ復帰します。")
+                    .font(.footnote)
+            }
+            Section("4　文字入力") {
                 Toggle("日本語などの貼り付けを許可", isOn: $session.clipboard).disabled(session.busy)
-                Text("許可するとコピー済みの内容を上書きします。実際に入力する前にも内容を確認します。")
+                Text("許可するとコピー済みの内容を上書きします。依頼に沿った通常の文字入力は、一回ずつの確認なしで進めます。")
                     .font(.footnote)
             }
             Section("アプリの期限") {
@@ -246,7 +283,7 @@ private struct LocalView: View {
                 Button("録音を終える") { session.recorder.stop() }
             } else {
                 Button("依頼を録音する（任意）") { Task { await session.record() } }
-                    .disabled(session.state != .idle || session.busy)
+                    .disabled(session.busy)
             }
         } else {
             Button("録音を破棄", role: .destructive) { session.clearNote() }.disabled(session.busy)
@@ -281,7 +318,7 @@ private struct LocalView: View {
             if issue == .prepareServices || session.setup.developerPreparationFailed {
                 Button("必要なファイルを取得して準備する") { session.setup.developer.prepare() }
                     .disabled(session.setup.developer.downloading || session.setup.preparing)
-                Text("固定した配布元から約18MBを取得し、内容を検証してから Apple の署名を受けて導入します。実機での動作確認はまだ完了していません。")
+                Text("固定した配布元から約18MBを取得し、内容を検証してから Apple の署名を受けて導入します。取得済みのファイルは再利用します。")
                     .font(.footnote)
             }
             Button("再接続") { session.connect() }
