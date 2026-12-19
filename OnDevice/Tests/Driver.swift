@@ -11,9 +11,21 @@ import DeviceHubCore
     var clipboard = false
     var events = [LocalEvent]()
     var disconnectOnInput = false
+    var labelsAfterInput: [LocalLabel]?
     var labels = [LocalLabel(text: "設定", rect: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5))]
+    var approvals = [ActionIntent]()
+    var deny = false
+    var outcomes = [ActionOutcome]()
+    func authorize(_ intent: ActionIntent, for context: LocalContext) async throws {
+        approvals.append(intent)
+        if deny { throw LocalFailure("Denied") }
+    }
+    func inputUncertain(for token: LocalContext) { if context?.grant == token.grant { context = nil } }
+    func beforeInput(_ intent: ActionIntent) throws -> UUID { UUID() }
+    func afterInput(_ id: UUID, outcome: ActionOutcome) throws { outcomes.append(outcome) }
     func emit(_ event: LocalEvent, for token: LocalContext) async throws {
         events.append(event)
+        if let labelsAfterInput { labels = labelsAfterInput }
         if disconnectOnInput { context = nil }
     }
     func read(after: Date?, image: Bool, ocr: Bool, for token: LocalContext) async throws -> ([LocalLabel], Data?) {
@@ -65,6 +77,8 @@ import DeviceHubCore
         let chunks = try LocalInput.text(String(repeating:"x",count:33), clipboard:false)
         check(chunks == .keys([String(repeating:"x",count:32),"x"]), "cell-use chunk limit")
         _ = await invoke("phone.run", ["plan":"ADVPILOT 1; HOME; SEE 設定; END"], false)
+        check(host.context == nil, "uncertain plan revokes input permission")
+        host.context = LocalContext(grant: UUID(), generation: UUID(), pixelsWide: 1170, pixelsHigh: 2532)
         host.labels.removeLast()
         _ = await invoke("phone.run", ["plan":"ADVPILOT 1; HOME; SEE 設定; END"], true)
         host.events = []
@@ -81,6 +95,7 @@ import DeviceHubCore
         let waiting = await queued.value
         check(old["ok"] as? Bool == false && waiting["ok"] as? Bool == false, "old commands invalidated")
         check(!host.events.contains(.home), "no replay after reconnect")
+        check(host.context != nil, "late old failure cannot revoke a new grant")
         host.events = []
         host.disconnectOnInput = true
         _ = await invoke("phone.type", ["text":"abc"], false)
@@ -107,7 +122,7 @@ import DeviceHubCore
         check(try openAI.decision(response) == .tap(0.5,0.25), "Responses parser")
         check(try claude.decision(claudeReply) == .tap(0.5,0.25), "Messages parser")
         for bad in [#"{"action":"tap","x":true,"y":2}"#, #"{"action":"tap","x":1000,"y":2}"#,
-                    #"{"action":"run","plan":"HOME"}"#, #"{"action":"type","text":"hi\n"}"#,
+                    #"{"action":"run","plan":"HOME"}"#, #"{"action":"type","text":"hi\u0000"}"#,
                     #"{"action":"home","other":"unexpected"}"#, "not json"] {
             check((try? DirectAction.parse(bad)) == nil, "reject invalid action")
         }
@@ -124,6 +139,8 @@ import DeviceHubCore
             decide:{ _,_,_ in .home }, unchanged:{ _ in false }, invoke:{ _,_ in calls += 1; return ["ok":true] })
         check(result == nil && calls == 1, "reject a stale screenshot")
         count += try ChatGPTTests.run()
+        count += try await V2Tests.run()
+        count += try await ContinuityTests.run()
         let clientKey = Data(repeating: 7, count: 32).base64EncodedString()
         let peerKey = Data(repeating: 9, count: 32).base64EncodedString()
         let config = try LoopbackConfiguration(clientPrivateKey: clientKey, serverPublicKey: peerKey).text

@@ -100,6 +100,13 @@ import UIKit
         } catch { message = (error as? LocalFailure)?.message ?? "ログインを完了できませんでした。もう一度お試しください。" }
     }
 
+    // Credentials survive app updates/restarts; the account's model list does not.
+    // Only the normal refresh path may use a refresh token, under working.
+    func restoreModelsIfNeeded() async {
+        guard account?.tokens != nil, !ready, !working else { return }
+        await refreshModels()
+    }
+
     func refreshModels() async {
         guard !working else { return }
         working = true

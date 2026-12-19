@@ -11,3 +11,12 @@ void md_loopback_pause(void *handle);
 int32_t md_loopback_resume(void *handle);
 // Stop once, with no concurrent calls using this handle. Joins the worker before returning.
 void md_loopback_stop(void *handle);
+// Explicit one-shot permission for developer image installation on the next connection.
+int md_developer_image_set_directory(const char *path);
+int md_developer_image_status(void);
+// Numeric stage/category/subcode/OS error. No identifying data is returned.
+uint64_t md_developer_image_diagnostic(void);
+// Session UUID in network order. 1 Calculator, 2 Notes, 3 UTF-8 clipboard write.
+// Nonzero ticket only on acceptance. Poll returns 0 pending, 1 success, -1 failure.
+uint64_t md_action_start(uint64_t high, uint64_t low, int32_t kind, const uint8_t *bytes, uintptr_t length);
+int32_t md_action_poll(uint64_t ticket, int32_t cancel);

@@ -1,0 +1,24 @@
+{
+  "revision": "1fcdfb0a6799b62f05625d0cbb359bec57256b94",
+  "patchSHA256": "2ba4389a5be6bc3225f01c7cef2794eb62426af306b3936c01439b609342d259",
+  "files": {
+    "BuildSupport/bootstrap_idevice.py": "1c20842db03a058336f2f6850c452cdc46062f61b011e61f62e1b832c72bb5e4",
+    "Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift": "00e101a2f81cef7971c44cd85110d59db1b04fdca398ef95b23fbdc9bed4a58e",
+    "Packages/DeviceHubKit/Sources/DeviceHubMedia/HEVCVideoDecoder.swift": "e7609d2ac56a003db5e9cca359e7e50f42fc2202ad3f71b061155bb69f9936c2",
+    "Packages/DeviceHubKit/Sources/DeviceHubTransport/DeviceHubClientLive+Mapping.swift": "6a8adc544270fbab3f05c50baa9f4d32f2e86b100525cf99af587d186d07499a",
+    "Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift": "4a024d93000ed98114fab6dc7f5fa2a8ed75c8cd512ce20280ab4ed905aa823d",
+    "Packages/DeviceHubKit/Sources/DeviceHubTransport/RemoteSessionMediaOperation.swift": "80b4e730dd71d5c379feb012cf4283c1d8693724ff73b251d58e297e5f72294a",
+    "Rust/DeviceHubFFI/Cargo.toml": "893526935f83faf3727510f8a9ba5529ddecdaddf6923256faa815589debb5bd",
+    "Rust/DeviceHubFFI/include/device_hub_ffi.h": "a5e6c29b6537f2fdce081e1dd88702c949e93b82c902ca49da676c1bf4c03948",
+    "Rust/DeviceHubFFI/src/abi.rs": "058f3a8b9c483a77893d17a1975e40096713dcc067e505f87af02f05e44bf3f4",
+    "Rust/DeviceHubFFI/src/lib.rs": "dbc02c17d39be42a7e23244b6e3c3c6a3ec27495dbeb3680d87ac4788bb7a16b",
+    "Rust/DeviceHubFFI/src/model.rs": "24db62e53b09aba9b66ad986264d7ef2d8f3c5b69c62dc9e2c93e0bb191e275d",
+    "Rust/DeviceHubFFI/src/musedive_ddi_catalog.json": "f3727352337d2bc13b3f309973cdbdb2a83d8545b8bf0d146e94c9803d1a7891",
+    "Rust/DeviceHubFFI/src/musedive_developer_services.rs": "14de3b7afb1ff428e09c921f9e6cfad2aba797b5f59b21695c4bfb5866d8a5d4",
+    "Rust/DeviceHubFFI/src/protocol.rs": "850d5c0ef4e9fc86db70de9da4b6ef4f6867c30f12ef42b0a4c29184ff28393d",
+    "Rust/DeviceHubFFI/src/session.rs": "b32a7883ccf89df8ff522498421b850f3f02c403fa54a2ab10582561a2023f0f",
+    "Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift": "58a4efea8fee66e3c44dac864793cb2fc1db63918bbf8dde20178dea132607de",
+    "Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift": "eba53d68cff124b4f0432b70db16f7f8e47d03b68b763c57c1d68e64ce05f571",
+    "Vendor/patches/idevice-device-hub.patch": "ece397257aad3b12759ba1033e5e7a4c8097e8bf067d31bb3881e8e48394e7cd"
+  }
+}
