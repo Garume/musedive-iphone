@@ -122,9 +122,16 @@ private extension PhoneConnectionState {
             switch md_action_poll(ticket, 0) {
             case 1: return
             case 0: try? await Task.sleep(for: .milliseconds(30))
+            case -2:
+                trace("service.unavailable kind=\(kind)")
+                throw LocalFailure("端末サービスを開けませんでした")
+            case -3:
+                trace("service.deliveryUnknown kind=\(kind)")
+                throw LocalFailure("端末サービスの実行結果を確認できませんでした")
             default: throw LocalFailure("端末サービスの応答を確認できませんでした")
             }
         }
+        trace("service.cancelOrTimeout kind=\(kind)")
         _ = md_action_poll(ticket, 1)
         throw LocalFailure("操作の結果が不明なため停止しました")
     }

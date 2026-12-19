@@ -799,7 +799,7 @@ index 0000000..b0aca6f
 +    }
 +}
 diff --git a/Rust/DeviceHubFFI/src/protocol.rs b/Rust/DeviceHubFFI/src/protocol.rs
-index 62f4d7c..112a565 100644
+index 62f4d7c..b76dd44 100644
 --- a/Rust/DeviceHubFFI/src/protocol.rs
 +++ b/Rust/DeviceHubFFI/src/protocol.rs
 @@ -227,6 +227,10 @@ async fn run_remote(
@@ -875,7 +875,7 @@ index 62f4d7c..112a565 100644
      emitter.phase(
          DhConnectionPhase::CapturingScreenshot,
          DhSessionState::Connected,
-@@ -494,7 +531,246 @@ async fn capture_screenshot(
+@@ -494,7 +531,252 @@ async fn capture_screenshot(
              "The target returned an invalid PNG screenshot.",
          )
      })?;
@@ -1003,10 +1003,10 @@ index 62f4d7c..112a565 100644
 +    use idevice::core_device::{AppServiceClient, PasteboardServiceClient};
 +    use std::sync::atomic::Ordering;
 +    use local_services::Action;
-+    let mut apps = tokio::time::timeout(INPUT_TIMEOUT,
-+        AppServiceClient::connect_rsd(adapter, handshake)).await.ok().and_then(Result::ok);
-+    let mut board = tokio::time::timeout(INPUT_TIMEOUT,
-+        PasteboardServiceClient::connect_rsd(adapter, handshake)).await.ok().and_then(Result::ok);
++    // Reuse the authenticated transport, not idle CoreDevice service sockets.
++    // Dedicated handles leave the in-flight screenshot future intact.
++    let mut services = adapter.clone();
++    let mut endpoints = handshake.clone();
 +    let (_lease, mut requests) = local_services::bind(generation);
 +    controls.enable_input();
 +    emitter.input_ready()?;
@@ -1039,15 +1039,21 @@ index 62f4d7c..112a565 100644
 +                request = requests.recv() => {
 +                    let Some(request) = request else { break 'probe Ok(()) };
 +                    if request.status.load(Ordering::Acquire) != 0 { continue; }
++                    let mut failure = -2; // Service unavailable before dispatch.
 +                    let operation = async {
 +                        match request.action {
 +                            Action::Launch(bundle) => {
-+                                let client = apps.as_mut()?;
++                                let mut client = AppServiceClient::connect_rsd(&mut services, &mut endpoints).await.ok()?;
++                                if request.status.load(Ordering::Acquire) != 0 { return None; }
++                                failure = -3; // Delivery uncertain after dispatch.
 +                                let result = client.launch_application(bundle, &[], false, false, None, None, None).await.ok()?;
 +                                (result.pid != 0).then_some(())
 +                            }
 +                            Action::Paste(text) => {
-+                                board.as_mut()?.set_text(&text, "general").await.ok()
++                                let mut client = PasteboardServiceClient::connect_rsd(&mut services, &mut endpoints).await.ok()?;
++                                if request.status.load(Ordering::Acquire) != 0 { return None; }
++                                failure = -3; // Delivery uncertain after dispatch.
++                                client.set_text(&text, "general").await.ok()
 +                            }
 +                        }
 +                    };
@@ -1056,7 +1062,7 @@ index 62f4d7c..112a565 100644
 +                        reply = tokio::time::timeout(INPUT_TIMEOUT, operation) => reply,
 +                    };
 +                    let success = matches!(outcome, Ok(Some(())));
-+                    let _ = request.status.compare_exchange(0, if success { 1 } else { -1 },
++                    let _ = request.status.compare_exchange(0, if success { 1 } else { failure },
 +                        Ordering::AcqRel, Ordering::Acquire);
 +                    if outcome.is_err() { break 'probe Err(input_service_connection_failed()); }
 +                }
@@ -1123,7 +1129,7 @@ index 62f4d7c..112a565 100644
  }
  
  fn nonzero_video_ssrc(identifier: uuid::Uuid) -> u32 {
-@@ -737,7 +1013,7 @@ async fn run_control_stream(
+@@ -737,7 +1019,7 @@ async fn run_control_stream(
                  let trace_label = input_trace_label(&command);
                  if let Err(failure) = handle_control_command(
                          command,
@@ -1132,7 +1138,7 @@ index 62f4d7c..112a565 100644
                          VIDEO_SENDER_PORT,
                          &mut universal_hid,
                          keyboard_service_id,
-@@ -1033,11 +1309,30 @@ async fn handle_keyboard_intent_with_sink(
+@@ -1033,11 +1315,30 @@ async fn handle_keyboard_intent_with_sink(
              if next.insert(usage, modifiers).is_some() {
                  return Err(invalid_keyboard_transition());
              }
@@ -1163,7 +1169,7 @@ index 62f4d7c..112a565 100644
              sink.replace(keyboard_usages(&previous)?)
                  .await
                  .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
-@@ -1127,7 +1422,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
+@@ -1127,7 +1428,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
  #[allow(clippy::too_many_arguments)]
  async fn handle_control_command(
      command: ControlCommand,
@@ -1172,7 +1178,7 @@ index 62f4d7c..112a565 100644
      remote_video_port: u16,
      universal_hid: &mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
      keyboard_service_id: u64,
-@@ -1137,6 +1432,7 @@ async fn handle_control_command(
+@@ -1137,6 +1438,7 @@ async fn handle_control_command(
  ) -> Result<(), PublicFailure> {
      match command {
          ControlCommand::VideoControlDatagram(datagram) => video_udp
@@ -1180,7 +1186,7 @@ index 62f4d7c..112a565 100644
              .send_to(remote_video_port, datagram.bytes)
              .await
              .map_err(|_| video_control_delivery_failed()),
-@@ -1862,6 +2158,23 @@ async fn verify_developer_readiness(
+@@ -1862,6 +2164,23 @@ async fn verify_developer_readiness(
      provider: &mut impl RsdProvider,
      handshake: &mut RsdHandshake,
  ) -> Result<DeveloperReady, PublicFailure> {
@@ -1204,7 +1210,7 @@ index 62f4d7c..112a565 100644
      let service_name = ImageMounter::rsd_service_name();
      if !handshake.services.contains_key(service_name.as_ref()) {
          return Err(developer_image_unavailable());
-@@ -3113,6 +3426,41 @@ mod tests {
+@@ -3113,6 +3432,41 @@ mod tests {
          assert!(!failure.retryable);
      }
  
@@ -1246,7 +1252,7 @@ index 62f4d7c..112a565 100644
      #[test]
      fn advertised_required_service_passes_the_compatibility_gate() {
          let handshake = RsdHandshake {
-@@ -3506,6 +3854,22 @@ mod tests {
+@@ -3506,6 +3860,22 @@ mod tests {
          );
      }
 
