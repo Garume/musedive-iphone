@@ -167,13 +167,19 @@ private struct LocalView: View {
                     Picker("接続用アプリ", selection: $loopback.mode) {
                         ForEach(LocalLoopback.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.disabled(loopback.checking)
-                    if loopback.mode == .wireGuard {
+                    if loopback.mode.usesEmbeddedServer {
                         Link("WireGuard を入手", destination: URL(string: "https://apps.apple.com/app/id1441195209")!)
                         Button("WireGuard の設定を作る") { loopback.exportConfiguration() }
                         if let url = loopback.configurationURL {
                             ShareLink("MuseDive.conf を保存・共有", item: url)
                             Text("WireGuard の＋から読み込み、MuseDive をオンにして戻ってください。このファイルは公開しないでください。")
                                 .font(.footnote)
+                        }
+                    } else {
+                        Text(loopback.mode.connectionHelp)
+                        if loopback.mode == .shadowrocket {
+                            Text("他の VPN をオフにしてください。端末全体の通信にも設定が適用されます。プロキシを使わない場合は「ダイレクト」を選びます。")
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -311,7 +317,7 @@ private struct LocalView: View {
             ProgressView("切断中")
         case .needsAction(let issue):
             if issue == .tunnel {
-                Text("接続設定を確認して、再接続してください。WireGuard では MuseDive の設定をオンにします。")
+                Text(loopback.mode.connectionHelp)
             } else if session.setup.developerPreparationFailed {
                 Text("開発者用ファイルの準備に失敗しました。下の診断コードで停止した箇所を確認できます。")
             } else if issue == .prepareServices {

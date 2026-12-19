@@ -125,7 +125,7 @@ import MuseLoopback
             }
             try await Task.sleep(for: .milliseconds(100))
         }
-        throw LocalFailure("接続の復帰を待っています。WireGuard と Wi-Fi を確認してください。")
+        throw LocalFailure("接続の復帰を待っています。\(loopback.mode.rawValue) と Wi-Fi を確認してください。")
     }
 
     func stop(_ reason: String = "接続を停止しました", keepStandby: Bool = false) {

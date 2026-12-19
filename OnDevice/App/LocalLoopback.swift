@@ -6,9 +6,13 @@ import Security
 import UIKit
 
 @MainActor final class LocalLoopback: ObservableObject {
-    enum Mode: String, CaseIterable { case wireGuard = "WireGuard", legacy = "LocalDevVPN" }
+    typealias Mode = LoopbackMode
     @Published var mode: Mode = Mode(rawValue: UserDefaults.standard.string(forKey: "local.loopback") ?? "") ?? .wireGuard {
-        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "local.loopback") }
+        didSet {
+            guard mode != oldValue else { return }
+            message = ""
+            UserDefaults.standard.set(mode.rawValue, forKey: "local.loopback")
+        }
     }
     @Published private(set) var checking = false
     @Published private(set) var message = ""
@@ -86,7 +90,7 @@ import UIKit
         checking = true
         defer { checking = false }
         do {
-            if mode == .wireGuard { try start() }
+            if mode.usesEmbeddedServer { try start() }
             message = "この iPhone との接続を確認しています"
             let current = LoopbackProbe()
             probe = current
@@ -94,7 +98,7 @@ import UIKit
             if probe === current { probe = nil }
             guard !Task.isCancelled else { return false }
             message = success ? "この iPhone との接続を確認しました" :
-                (mode == .wireGuard ? "Wi-Fi を確認し、WireGuard の MuseDive を一度オフにしてからオンにしてください。ほかの VPN は同時に使えません。" : "Wi-Fi と LocalDevVPN の設定を確認してください。")
+                "Wi-Fi と VPN を確認してください。" + mode.connectionHelp
             return success
         } catch {
             message = (error as? LocalFailure)?.message ?? "この iPhone との接続を準備できませんでした。"
@@ -114,7 +118,7 @@ import UIKit
     }
 }
 
-// Confirm the complete encrypted round trip. A VPN badge alone is not readiness.
+// Confirm the challenge round trip through the selected route. A VPN badge alone is not readiness.
 @MainActor private final class LoopbackProbe {
     private var listener: NWListener?
     private var outgoing: NWConnection?

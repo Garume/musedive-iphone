@@ -143,6 +143,9 @@ import DeviceHubCore
         count += try await ContinuityTests.run()
         let clientKey = Data(repeating: 7, count: 32).base64EncodedString()
         let peerKey = Data(repeating: 9, count: 32).base64EncodedString()
+        check(LoopbackMode.allCases.filter { $0.usesEmbeddedServer } == [.wireGuard], "external VPNs do not start the WireGuard server")
+        check(LoopbackMode(rawValue: "LocalDevVPN") == .legacy && LoopbackMode(rawValue: "WireGuard") == .wireGuard, "preserve saved VPN choice")
+        check(LoopbackMode(rawValue: "Shadowrocket") == .shadowrocket && LoopbackMode.shadowrocket.connectionHelp.contains(LoopbackConfiguration.device + "/32"), "Shadowrocket uses the device route")
         let config = try LoopbackConfiguration(clientPrivateKey: clientKey, serverPublicKey: peerKey).text
         check(config.contains("PrivateKey = " + clientKey) && config.contains("PublicKey = " + peerKey), "WireGuard key roles")
         check(config.contains("AllowedIPs = 10.7.0.1/32") && !config.contains("0.0.0.0/0") && !config.contains("DNS"), "only the local device route")

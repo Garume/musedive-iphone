@@ -1,5 +1,19 @@
 import Foundation
 
+enum LoopbackMode: String, CaseIterable {
+    case wireGuard = "WireGuard", shadowrocket = "Shadowrocket", legacy = "LocalDevVPN"
+
+    var usesEmbeddedServer: Bool { self == .wireGuard }
+
+    var connectionHelp: String {
+        switch self {
+        case .wireGuard: "WireGuard の MuseDive を一度オフにしてからオンにしてください。"
+        case .shadowrocket: "Shadowrocket の「設定」→「その他」で「含めるルーティング 10.7.0.1/32」をオンにしてから、Shadowrocket に接続してください。"
+        case .legacy: "LocalDevVPN の Tunnel IP を 10.7.1.1/32、Device IP を 10.7.0.1/32 に設定して接続してください。"
+        }
+    }
+}
+
 struct LoopbackConfiguration {
     static let port: UInt16 = 52677
     static let device = "10.7.0.1"
