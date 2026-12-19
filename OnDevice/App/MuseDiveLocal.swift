@@ -31,6 +31,7 @@ private struct LocalView: View {
             NavigationStack { historyView.navigationTitle("履歴") }
                 .tabItem { Label("履歴", systemImage: "clock") }.tag(2)
         }
+        .task(id: chatGPT.selected) { await chatGPT.restoreModelsIfNeeded() }
         .onChange(of: phase) { _, next in
             if next == .active { session.foregrounded() }
             if next == .background { session.backgrounded() }
@@ -97,7 +98,16 @@ private struct LocalView: View {
                     }
                     Button(session.provider == .muse ? "Muse の依頼を開始" : "依頼を開始") { confirming = true }
                         .disabled(!session.canStart)
+                    if let reason = session.startBlockReason {
+                        Text(reason).font(.footnote).foregroundStyle(.secondary)
+                    }
                     if !session.state.isReady { Button("iPhone の準備を開く") { tab = 1 } }
+                    else if session.provider == .openAI, !chatGPT.ready {
+                        if chatGPT.account?.tokens != nil {
+                            Button("モデル一覧を更新") { Task { await chatGPT.refreshModels() } }
+                                .disabled(chatGPT.working)
+                        } else { Button("ChatGPT の設定を開く") { tab = 1 } }
+                    }
                 }
                 Section {
                     Text("画面画像は選んだ AI に送られます。アプリに戻ると停止します。確認が必要な入力は、戻って内容を確認してから続けます。")

@@ -43,13 +43,25 @@ final class TaskCoordinator: ObservableObject, LocalHost {
     @Published var goal = ""
     @Published var driving = false
 
-    var canStart: Bool {
-        guard history != nil, state.isReady, !busy, !listening, !setup.developer.downloading else { return false }
-        if provider == .muse { return muse.connected }
-        let authorized = provider == .openAI ? chatGPT.ready :
-            (!model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-             !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        return authorized && !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    var canStart: Bool { startBlockReason == nil }
+
+    /// The same conditions control the button and its visible explanation.
+    var startBlockReason: String? {
+        guard history != nil else { return "履歴を保存できません。アプリを開き直してください。" }
+        guard state.isReady else { return "iPhone との接続を準備してください。" }
+        guard !busy else { return "現在の依頼が終わるまでお待ちください。" }
+        guard !listening else { return "録音を終えてから依頼を開始してください。" }
+        guard !setup.developer.downloading else { return "開発者用ファイルの取得が終わるまでお待ちください。" }
+        if provider == .muse { return muse.connected ? nil : "設定で Muse に接続してください。" }
+        if provider == .openAI {
+            if chatGPT.working { return "ChatGPT への接続を確認しています。" }
+            if chatGPT.account?.tokens == nil { return "設定で ChatGPT にログインしてください。" }
+            if !chatGPT.ready { return "ChatGPT のモデル一覧を更新してください。" }
+        } else if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "設定でモデル名と API キーを入力してください。"
+        }
+        return goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "依頼する内容を入力してください。" : nil
     }
 
     func select(_ next: Provider) {
@@ -96,6 +108,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
 
     func connect(_ deviceID: String? = nil) {
         guard !busy, !listening else { return }
+        message = ""
         setup.connect(deviceID)
     }
     func pair() { guard !busy, !listening else { return }; setup.connect(pair: true) }
@@ -125,7 +138,11 @@ final class TaskCoordinator: ObservableObject, LocalHost {
     func clearNote() { recording = []; hasNote = false }
 
     func start() async {
-        guard canStart, device.hasFrame else { return }
+        guard canStart else { return }
+        guard device.hasFrame else {
+            message = "iPhone の画面を受信するまで少し待ってから、もう一度開始してください。"
+            return
+        }
         do {
             try history?.start(provider: provider.rawValue, model: provider == .openAI ? chatGPT.model : model)
             records = history?.records ?? []
