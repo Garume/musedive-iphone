@@ -1,8 +1,8 @@
 {
   "revision": "1fcdfb0a6799b62f05625d0cbb359bec57256b94",
-  "patchSHA256": "6654feb71caf61e4f5e6e1359fb5ecac3c4c9b1608119d2ae906c05f5fbcdb48",
+  "patchSHA256": "4b5df02f69536f499cc213e0f4bc49b772a7a5947e485895764d28947b40b9e1",
   "files": {
-    "BuildSupport/bootstrap_idevice.py": "f12c190803e0966bb559ff6b076a5c3ba747108d10bab8d895b37be8be2a314a",
+    "BuildSupport/bootstrap_idevice.py": "27f5b92e66b07559ff853c0f61b06e7b32c092cda0d0321e5d344b1efb278c51",
     "Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift": "00e101a2f81cef7971c44cd85110d59db1b04fdca398ef95b23fbdc9bed4a58e",
     "Packages/DeviceHubKit/Sources/DeviceHubMedia/HEVCVideoDecoder.swift": "e7609d2ac56a003db5e9cca359e7e50f42fc2202ad3f71b061155bb69f9936c2",
     "Packages/DeviceHubKit/Sources/DeviceHubTransport/DeviceHubClientLive+Mapping.swift": "6a8adc544270fbab3f05c50baa9f4d32f2e86b100525cf99af587d186d07499a",
@@ -14,11 +14,11 @@
     "Rust/DeviceHubFFI/src/lib.rs": "dbc02c17d39be42a7e23244b6e3c3c6a3ec27495dbeb3680d87ac4788bb7a16b",
     "Rust/DeviceHubFFI/src/model.rs": "24db62e53b09aba9b66ad986264d7ef2d8f3c5b69c62dc9e2c93e0bb191e275d",
     "Rust/DeviceHubFFI/src/musedive_ddi_catalog.json": "f3727352337d2bc13b3f309973cdbdb2a83d8545b8bf0d146e94c9803d1a7891",
-    "Rust/DeviceHubFFI/src/musedive_developer_services.rs": "63bbbb3173777fc19ab2adb428de431c1d41af2f006b3bac52172164048b8a5b",
+    "Rust/DeviceHubFFI/src/musedive_developer_services.rs": "91c6259cb857f2de7c12aedad540c8b142c81e47415ba0c931ca0abaacd10594",
     "Rust/DeviceHubFFI/src/protocol.rs": "66d418456f2b6007b4a3044851c4bd6a5034454d00d97c95663fbb9545f1870a",
     "Rust/DeviceHubFFI/src/session.rs": "ac3710df50f960ea153085b5d9081d0927556ebe20b2df330b8886df2c0801cc",
     "Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift": "58a4efea8fee66e3c44dac864793cb2fc1db63918bbf8dde20178dea132607de",
     "Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift": "eba53d68cff124b4f0432b70db16f7f8e47d03b68b763c57c1d68e64ce05f571",
-    "Vendor/patches/idevice-device-hub.patch": "58c7554de5fe273d78fd7fe3e7f58d355fcff7225fff4ab5e85fb2170e2995f9"
+    "Vendor/patches/idevice-device-hub.patch": "457f17e883482b76da911e45ac930e277594e7b89d9a376490343bc8377b85f2"
   }
 }

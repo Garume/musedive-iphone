@@ -243,7 +243,7 @@ mod tests {
 
     #[tokio::test]
     async fn fragmented_chunks_extensions_and_trailers_are_consumed() {
-        let reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;name=value\r\nabc\r\n0\r\nX-Status: complete\r\n\r\n";
+        let reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3 \t; name=value\r\nabc\r\n0 \t; done=yes\r\nX-Status: complete\r\n\r\n";
         assert_eq!(http_reply(reply.to_vec(), true, true).await.unwrap().body, b"abc");
     }
 

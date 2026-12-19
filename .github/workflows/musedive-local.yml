@@ -37,6 +37,8 @@ jobs:
             OnDevice/Native/target
             ~/.cargo/registry
           key: native-${{ runner.os }}-${{ runner.arch }}-1.95-${{ hashFiles('OnDevice/Native/Cargo.lock', 'OnDevice/Native/*.patch', 'OnDevice/Loopback/src/**') }}
+          restore-keys: |
+            native-${{ runner.os }}-${{ runner.arch }}-1.95-
       - run: bash OnDevice/test.sh
       - name: Test native lifecycle and WireGuard
         run: |

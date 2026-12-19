@@ -173,7 +173,7 @@ index 0000000..2a2d312
 +    }
 +}
 diff --git a/idevice/src/http.rs b/idevice/src/http.rs
-index 15a8516..9831192 100644
+index 15a8516..7b02fd3 100644
 --- a/idevice/src/http.rs
 +++ b/idevice/src/http.rs
 @@ -36,6 +36,7 @@ pub struct HttpRequest {
@@ -352,7 +352,7 @@ index 15a8516..9831192 100644
 -        let size_hex = size_line.split(';').next().unwrap_or("").trim();
 +        let line = read_chunk_line(stream, &mut pending).await?;
 +        let size_line = std::str::from_utf8(&line).map_err(|_| err())?;
-+        let size_hex = size_line.split(';').next().unwrap_or("");
++        let size_hex = size_line.split(';').next().unwrap_or("").trim_end_matches([' ', '\t']);
 +        if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
 +            return Err(err());
 +        }
@@ -523,10 +523,11 @@ index 15a8516..9831192 100644
  
 -    #[test]
 -    fn decodes_chunked_with_extension() {
+-        let body = b"3;name=value\r\nabc\r\n0\r\n\r\n";
+-        assert_eq!(decode_chunked(body).unwrap(), b"abc");
 +    #[tokio::test]
 +    async fn decodes_chunked_with_extension() {
-         let body = b"3;name=value\r\nabc\r\n0\r\n\r\n";
--        assert_eq!(decode_chunked(body).unwrap(), b"abc");
++        let body = b"3 \t; name=value\r\nabc\r\n0 \t; done=yes\r\n\r\n";
 +        let mut stream: Box<dyn crate::ReadWrite> = Box::new(std::io::Cursor::new(Vec::<u8>::new()));
 +        assert_eq!(read_chunked_body(&mut stream, body.to_vec()).await.unwrap(), b"abc");
      }

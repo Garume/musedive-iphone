@@ -1,5 +1,5 @@
 diff --git a/BuildSupport/bootstrap_idevice.py b/BuildSupport/bootstrap_idevice.py
-index a9f044f..e54913f 100755
+index a9f044f..07e2007 100755
 --- a/BuildSupport/bootstrap_idevice.py
 +++ b/BuildSupport/bootstrap_idevice.py
 @@ -19,9 +19,9 @@ from pathlib import Path
@@ -7,10 +7,10 @@ index a9f044f..e54913f 100755
  IDEVICE_REVISION = "a64b8867815b3da17b5c927531bdba877e8456ef"
  IDEVICE_PATCH_SHA256 = (
 -    "6654ef68a966f5a05e04470d08871e1f70f5b4747eb4d5865b6fcb2ea32d00bd"
-+    "58c7554de5fe273d78fd7fe3e7f58d355fcff7225fff4ab5e85fb2170e2995f9"
++    "457f17e883482b76da911e45ac930e277594e7b89d9a376490343bc8377b85f2"
  )
 -IDEVICE_TREE_SHA256 = "80f7c0dd46982e888a7d6f6d209720ca492723ddc57bc7255c2ea1a6e19e3ee2"
-+IDEVICE_TREE_SHA256 = "ce7c2379772f60e909bb32f95e7c4c15789e76a11fec539a9f9e603497912e23"
++IDEVICE_TREE_SHA256 = "57328111aa181cf55097a99947f0537137686c4a2e251ae38ecea3ba0c70a8e4"
  
  
  class BootstrapError(RuntimeError):
@@ -432,7 +432,7 @@ index 0000000..a283cfd
 +}
 diff --git a/Rust/DeviceHubFFI/src/musedive_developer_services.rs b/Rust/DeviceHubFFI/src/musedive_developer_services.rs
 new file mode 100644
-index 0000000..a3af7a3
+index 0000000..b22b5e2
 --- /dev/null
 +++ b/Rust/DeviceHubFFI/src/musedive_developer_services.rs
 @@ -0,0 +1,306 @@
@@ -681,7 +681,7 @@ index 0000000..a3af7a3
 +
 +    #[tokio::test]
 +    async fn fragmented_chunks_extensions_and_trailers_are_consumed() {
-+        let reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;name=value\r\nabc\r\n0\r\nX-Status: complete\r\n\r\n";
++        let reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3 \t; name=value\r\nabc\r\n0 \t; done=yes\r\nX-Status: complete\r\n\r\n";
 +        assert_eq!(http_reply(reply.to_vec(), true, true).await.unwrap().body, b"abc");
 +    }
 +
