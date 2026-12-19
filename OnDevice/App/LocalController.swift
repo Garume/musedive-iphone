@@ -264,12 +264,10 @@ enum LocalEvent: Equatable {
 
     func open(_ names: [String]) async throws {
         let query = try LocalAppNames.query(names, clipboard: host.clipboard)
+        // send and type each wait for a fresh post-input frame.
         try await send(.home)
-        try await settle()
         try await send(.search)
-        try await settle()
         try await type(query)
-        try await settle()
         let until = ContinuousClock.now + .seconds(4)
         while true {
             try check()

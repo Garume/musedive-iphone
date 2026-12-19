@@ -30,3 +30,9 @@ USB 接続の iPhone 16 / iOS 27.3 で、インストール済みアプリを XC
 NativeInput の Home は HardwareButton(Home, Tap) に変換される。従来の png_input_command_allowed はこれを拒否し、unsupported_probe_command でセッションを終了する。Home の単発だけを許可し、独立した接続の120秒タイマーを削除。ControlWindow の依頼期限は維持する。
 
 修正版の統合ログは subsystem MuseDiveLocal、category Session。phase は active=0、inactive=1、background=2。lastFrameUnix の 0 はフレーム未保持。returned は送信 API の復帰で、実際の操作結果は次の画面で別途確認する。
+
+### d9ee89ff 実機確認
+
+siboot で更新した USB 接続の iPhone 16 で、XCTest からアプリを操作した。初回は Home 送信、背面遷移、2度目の Home を確認し、検索入力前に途中停止。約3分後、再接続操作なしで電卓の依頼を再開できた。このとき背面遷移後に ready → checkingReadiness → ready（約99ms）と停止通知を確認した。音声再生は継続。電卓はまだ前面に来ていない。
+
+PNG 取得後の固定1秒待機を、転送時間を含む約1.1秒周期（最低150ms休止）に変更した。再確認中は入力を許可せず、同じ接続が750ms以内に ready に戻れば状態通知による依頼の強制終了を避ける。操作自体が失敗した場合は従来どおり停止し、再送しない。

@@ -338,6 +338,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
 
     func authorize(_ intent: ActionIntent, for token: LocalContext) async throws {
         guard context == token else { throw LocalFailure("操作が停止しています") }
+        if case .navigation = intent { return } // No OCR-dependent policy for plain navigation.
         let (labels, image) = try await read(after: nil, image: true, ocr: true, for: token)
         guard !ActionPolicy.manualOnly(intent, labels: labels) else {
             throw UserHandoff("パスワードや認証コードの入力は、ご本人で行ってください。")
@@ -481,6 +482,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
     }
 
     func finishTask(_ reason: String = "依頼を停止しました。接続を保って次の依頼を待ちます。", result: TaskResult = .cancelled) {
+        device.trace("task.end.\(result.rawValue)")
         let wasBusy = busy
         endGrant(reason, result: result)
         listening = false; recorder.stop(); clearNote()
@@ -513,6 +515,11 @@ final class TaskCoordinator: ObservableObject, LocalHost {
     }
 
     func read(after: Date?, image: Bool, ocr: Bool, for token: LocalContext) async throws -> ([LocalLabel], Data?) {
-        try await device.read(after: after, image: image, ocr: ocr, for: token, valid: { [weak self] in self?.context == token })
+        do {
+            return try await device.read(after: after, image: image, ocr: ocr, for: token, valid: { [weak self] in self?.context == token })
+        } catch {
+            device.trace("read.failed ocr=\(ocr) image=\(image) code=\((error as NSError).code)")
+            throw error
+        }
     }
 }

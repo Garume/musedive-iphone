@@ -875,7 +875,7 @@ index 62f4d7c..1616392 100644
      emitter.phase(
          DhConnectionPhase::CapturingScreenshot,
          DhSessionState::Connected,
-@@ -494,7 +531,120 @@ async fn capture_screenshot(
+@@ -494,7 +531,123 @@ async fn capture_screenshot(
              "The target returned an invalid PNG screenshot.",
          )
      })?;
@@ -915,6 +915,7 @@ index 62f4d7c..1616392 100644
 +    // Standby ends on cancellation, service failure or control channel closure.
 +    let result = 'probe: loop {
 +        let capture = async {
++            let started = tokio::time::Instant::now();
 +            let dimensions = capture_screenshot(readiness, adapter, handshake, emitter).await?;
 +            let mut geometry = DhDisplayGeometry {
 +                pixel_width: dimensions.width, pixel_height: dimensions.height,
@@ -926,7 +927,9 @@ index 62f4d7c..1616392 100644
 +            update_geometry_orientation(&mut geometry, &initial_orientation)?;
 +            emitter.display_geometry(geometry)?;
 +            emitter.phase(DhConnectionPhase::Ready, DhSessionState::Connected)?;
-+            tokio::time::sleep(Duration::from_secs(1)).await;
++            // Include PNG transfer time in the frame interval. Always yield between captures.
++            let rest = Duration::from_millis(1100).saturating_sub(started.elapsed());
++            tokio::time::sleep(rest.max(Duration::from_millis(150))).await;
 +            Ok::<(), PublicFailure>(())
 +        };
 +        tokio::pin!(capture);

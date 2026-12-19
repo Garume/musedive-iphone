@@ -46,6 +46,7 @@ private extension PhoneConnectionState {
     }
     private var connection: CellUseConnection?
     private var frame: RemoteDisplayFrame?
+    private var readinessLoss: Task<Void, Never>?
     var onDisconnect: (() -> Void)?
     var hasFrame: Bool { frame != nil }
     var size: LocalInput {
@@ -67,12 +68,27 @@ private extension PhoneConnectionState {
             guard let self else { return }
             let wasReady = self.state.isReady
             self.state = next
-            if !next.isReady { self.frame = nil; if wasReady { self.onDisconnect?() } }
+            // The SDK polls every 250 ms. A late PNG can restore readiness on
+            // the next callback. Block input immediately, defer only cancellation.
+            let pending = self.readinessLoss != nil
+            self.readinessLoss?.cancel()
+            self.readinessLoss = nil
+            guard !next.isReady else { return }
+            self.frame = nil
+            guard wasReady || pending else { return }
+            guard next == .checkingReadiness else { self.onDisconnect?(); return }
+            self.readinessLoss = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                guard let self, !Task.isCancelled, self.state == .checkingReadiness else { return }
+                self.readinessLoss = nil
+                self.onDisconnect?()
+            }
         }
         if pair { link.pair() } else { link.connect(deviceID: deviceID) }
     }
 
     func disconnect() async {
+        readinessLoss?.cancel(); readinessLoss = nil
         trace("disconnect.request")
         frame = nil
         let old = connection
@@ -103,7 +119,12 @@ private extension PhoneConnectionState {
         let command = event.native(for: token)
         sequence += 1
         let id = sequence
-        let kind = event == .home ? "home" : "input"
+        let kind = switch event {
+        case .home: "home"
+        case .search: "search"
+        case .paste: "paste"
+        default: "input"
+        }
         trace("\(kind).send #\(id)")
         do {
             try await connection.send(command, generation: token.generation)
