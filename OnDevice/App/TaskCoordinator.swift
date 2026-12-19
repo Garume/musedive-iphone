@@ -129,7 +129,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
 
         device.audioPlaying = { [weak self] in self?.keeper.playing == true }
         device.onDisconnect = { [weak self] in
-            guard let self, self.busy else { return }
+            guard let self, self.busy, self.grant != nil else { return }
             let reason = self.state == .checkingReadiness ? "画面または入力の準備が一時的に整わなくなった" : "接続状態が変わった"
             self.finishTask("\(reason)ため依頼を停止しました。実行済みの入力は繰り返しません。", result: .interrupted)
         }
@@ -253,7 +253,16 @@ final class TaskCoordinator: ObservableObject, LocalHost {
                 return
             }
         }
-        guard preparing == preparation, state.isReady else { finishTask(); return }
+        guard preparing == preparation else { return }
+        if state == .checkingReadiness {
+            do { try await setup.ensureReady() }
+            catch {
+                if preparing == preparation { finishTask("画面を準備できませんでした。") }
+                return
+            }
+        }
+        guard preparing == preparation else { return }
+        guard state.isReady else { finishTask(); return }
         message = "操作時間を確保しています"
         window.begin(keepAlive: keeper.running, tick: { [weak self] seconds in
             guard let self else { return }

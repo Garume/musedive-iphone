@@ -106,18 +106,18 @@ import MuseLoopback
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             guard let self else { return }
             self.recoveryTask = nil; self.recovering = false
-            guard self.standby, self.recoveryAllowed, !self.device.state.isReady else { return }
+            guard self.standby, self.recoveryAllowed, ConnectionRecovery.canReconnect(self.device.state) else { return }
             self.connect()
         }
     }
 
     func ensureReady() async throws {
-        if device.state.isReady { return }
-        if !preparing { connect() }
+        if device.state.isReady && device.hasFrame { return }
+        if !preparing, ConnectionRecovery.canReconnect(device.state) { connect() }
         let deadline = ContinuousClock.now + .seconds(40)
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
-            if device.state.isReady { return }
+            if device.state.isReady && device.hasFrame { return }
             switch device.state {
             case .pairingRequired, .pairing, .chooseDevice, .needsAction:
                 throw LocalFailure("設定に接続の案内が表示されています。初回の準備を確認してください。")

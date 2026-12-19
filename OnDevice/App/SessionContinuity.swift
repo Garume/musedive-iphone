@@ -9,15 +9,20 @@ struct ConnectionRecovery {
     var enabled = false
     private(set) var attempts = 0
     mutating func ready() { attempts = 0 }
-    mutating func delay(for state: PhoneConnectionState) -> Int? {
-        guard enabled else { return nil }
+    // Both a new request and a previously scheduled retry must join a live
+    // connection. Never replace one just because a PNG is late.
+    static func canReconnect(_ state: PhoneConnectionState) -> Bool {
         switch state {
-        case .idle: break
+        case .idle: return true
         case .needsAction(let issue):
-            guard [.tunnel, .unreachable, .screenUnavailable, .inputUnavailable,
-                   .connectionLost, .failed].contains(issue) else { return nil }
-        default: return nil
+            return [.tunnel, .unreachable, .screenUnavailable, .inputUnavailable,
+                   .connectionLost, .failed].contains(issue)
+        default: return false
         }
+    }
+
+    mutating func delay(for state: PhoneConnectionState) -> Int? {
+        guard enabled, Self.canReconnect(state) else { return nil }
         let delay = [1, 2, 4, 8, 15, 30][min(attempts, 5)]
         attempts += 1
         return delay

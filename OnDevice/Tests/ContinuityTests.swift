@@ -11,6 +11,10 @@ import CoreGraphics
         var recovery = ConnectionRecovery()
         check(recovery.delay(for: .idle) == nil, "explicitly disabled sessions cannot reconnect")
         recovery.enabled = true
+        for state: PhoneConnectionState in [.startingTunnel, .connecting, .checkingReadiness, .ready, .stopping] {
+            check(!ConnectionRecovery.canReconnect(state) && recovery.delay(for: state) == nil,
+                  "request and delayed retry never replace an in-flight session")
+        }
         check(recovery.delay(for: .needsAction(.connectionLost)) == 1, "lost transport recovers")
         check(recovery.delay(for: .needsAction(.connectionLost)) == 2, "recovery backs off")
         for state: PhoneConnectionState in [.ready, .pairingRequired, .pairing(code: nil), .needsAction(.prepareServices), .needsAction(.unlockPhone), .needsAction(.anotherSession)] {
