@@ -799,7 +799,7 @@ index 0000000..b0aca6f
 +    }
 +}
 diff --git a/Rust/DeviceHubFFI/src/protocol.rs b/Rust/DeviceHubFFI/src/protocol.rs
-index 62f4d7c..4c615d3 100644
+index 62f4d7c..112a565 100644
 --- a/Rust/DeviceHubFFI/src/protocol.rs
 +++ b/Rust/DeviceHubFFI/src/protocol.rs
 @@ -227,6 +227,10 @@ async fn run_remote(
@@ -1132,7 +1132,38 @@ index 62f4d7c..4c615d3 100644
                          VIDEO_SENDER_PORT,
                          &mut universal_hid,
                          keyboard_service_id,
-@@ -1127,7 +1403,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
+@@ -1033,11 +1309,30 @@ async fn handle_keyboard_intent_with_sink(
+             if next.insert(usage, modifiers).is_some() {
+                 return Err(invalid_keyboard_transition());
+             }
++            // iOS can interpret a simultaneous Command + key report as the bare
++            // letter. Hold GUI across both edges of the key, retaining other keys.
++            let mut held = previous.clone();
++            let chord = modifiers & 0x08 != 0;
++            if chord {
++                held.entry(0xE3).or_insert(0);
++                sink.replace(keyboard_usages(&held)?)
++                    .await
++                    .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
++                cleanup.pressed_keys = held.clone();
++                tokio::time::sleep(Duration::from_millis(60)).await;
++            }
+             sink.replace(keyboard_usages(&next)?)
+                 .await
+                 .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
+             cleanup.pressed_keys = next;
+             tokio::time::sleep(INPUT_TAP_HOLD).await;
++            if chord {
++                sink.replace(keyboard_usages(&held)?)
++                    .await
++                    .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
++                cleanup.pressed_keys = held;
++                tokio::time::sleep(Duration::from_millis(60)).await;
++            }
+             sink.replace(keyboard_usages(&previous)?)
+                 .await
+                 .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
+@@ -1127,7 +1422,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
  #[allow(clippy::too_many_arguments)]
  async fn handle_control_command(
      command: ControlCommand,
@@ -1141,7 +1172,7 @@ index 62f4d7c..4c615d3 100644
      remote_video_port: u16,
      universal_hid: &mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
      keyboard_service_id: u64,
-@@ -1137,6 +1413,7 @@ async fn handle_control_command(
+@@ -1137,6 +1432,7 @@ async fn handle_control_command(
  ) -> Result<(), PublicFailure> {
      match command {
          ControlCommand::VideoControlDatagram(datagram) => video_udp
@@ -1149,7 +1180,7 @@ index 62f4d7c..4c615d3 100644
              .send_to(remote_video_port, datagram.bytes)
              .await
              .map_err(|_| video_control_delivery_failed()),
-@@ -1862,6 +2139,23 @@ async fn verify_developer_readiness(
+@@ -1862,6 +2158,23 @@ async fn verify_developer_readiness(
      provider: &mut impl RsdProvider,
      handshake: &mut RsdHandshake,
  ) -> Result<DeveloperReady, PublicFailure> {
@@ -1173,7 +1204,7 @@ index 62f4d7c..4c615d3 100644
      let service_name = ImageMounter::rsd_service_name();
      if !handshake.services.contains_key(service_name.as_ref()) {
          return Err(developer_image_unavailable());
-@@ -3113,6 +3407,41 @@ mod tests {
+@@ -3113,6 +3426,41 @@ mod tests {
          assert!(!failure.retryable);
      }
  
@@ -1215,6 +1246,29 @@ index 62f4d7c..4c615d3 100644
      #[test]
      fn advertised_required_service_passes_the_compatibility_gate() {
          let handshake = RsdHandshake {
+@@ -3506,6 +3854,22 @@ mod tests {
+         );
+     }
+
++    #[tokio::test]
++    async fn command_v_holds_gui_across_key_edges_and_preserves_cleanup() {
++        let paste = || KeyboardIntent::Tap { usage: 0x19, modifiers: 8 };
++        let mut state = InputCleanupState::default();
++        let mut sink = MockKeyboardStateSink::default();
++        handle_keyboard_intent_with_sink(paste(), &mut state, &mut sink).await.unwrap();
++        assert_eq!(sink.attempts, vec![vec![0xE3], vec![0x19, 0xE3], vec![0xE3], vec![]]);
++        assert!(state.pressed_keys.is_empty());
++        let mut failed = MockKeyboardStateSink { fail_at: Some(4), ..Default::default() };
++        assert!(handle_keyboard_intent_with_sink(paste(), &mut state, &mut failed).await.is_err());
++        assert_eq!(state.pressed_keys, BTreeMap::from([(0xE3, 0)]));
++        handle_keyboard_intent_with_sink(KeyboardIntent::CancelAll, &mut state, &mut failed).await.unwrap();
++        assert!(state.pressed_keys.is_empty());
++        assert_eq!(failed.attempts.len(), 5);
++    }
++
+     #[tokio::test]
+     async fn semantic_taps_emit_ordered_edges_and_retain_failed_releases_for_cleanup() {
+         let mut keyboard_cleanup = InputCleanupState {
 diff --git a/Rust/DeviceHubFFI/src/session.rs b/Rust/DeviceHubFFI/src/session.rs
 index 20420f8..4443661 100644
 --- a/Rust/DeviceHubFFI/src/session.rs
