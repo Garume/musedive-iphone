@@ -173,7 +173,7 @@ index 0000000..2a2d312
 +    }
 +}
 diff --git a/idevice/src/http.rs b/idevice/src/http.rs
-index 15a8516..6be8f58 100644
+index 15a8516..9831192 100644
 --- a/idevice/src/http.rs
 +++ b/idevice/src/http.rs
 @@ -36,6 +36,7 @@ pub struct HttpRequest {
@@ -267,7 +267,7 @@ index 15a8516..6be8f58 100644
  
      let tcp = tokio::net::TcpStream::connect((parsed.host.as_str(), parsed.port)).await?;
      let mut stream: Box<dyn ReadWrite> = if parsed.https {
-@@ -302,10 +339,7 @@ async fn read_response(stream: &mut Box<dyn ReadWrite>) -> Result<HttpResponse,
+@@ -302,24 +339,25 @@ async fn read_response(stream: &mut Box<dyn ReadWrite>) -> Result<HttpResponse,
          .iter()
          .find(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))
          .is_some_and(|(_, v)| v.to_ascii_lowercase().contains("chunked"));
@@ -278,10 +278,14 @@ index 15a8516..6be8f58 100644
 +    let content_length = parse_content_length(&headers)?;
  
      let body = if chunked {
-         // Connection: close means the peer closes after the final chunk, so read
-@@ -313,13 +347,17 @@ async fn read_response(stream: &mut Box<dyn ReadWrite>) -> Result<HttpResponse,
-         while read_more(stream, &mut buf).await? {}
-         decode_chunked(&buf[body_start..])?
+-        // Connection: close means the peer closes after the final chunk, so read
+-        // to end-of-stream and decode the complete chunked body.
+-        while read_more(stream, &mut buf).await? {}
+-        decode_chunked(&buf[body_start..])?
++        // HTTP framing determines completion, not a later TCP/TLS shutdown.
++        // Require the zero chunk and complete trailer terminator. Do not read
++        // again after it, or a valid reply can become a TLS UnexpectedEof.
++        read_chunked_body(stream, buf[body_start..].to_vec()).await?
      } else if let Some(len) = content_length {
 -        while buf.len() < body_start + len {
 +        let body_end = body_start.checked_add(len).ok_or_else(|| {
@@ -328,7 +332,90 @@ index 15a8516..6be8f58 100644
  /// Reads one chunk of bytes into `buf`. Returns `false` on clean EOF.
  async fn read_more(
      stream: &mut Box<dyn ReadWrite>,
-@@ -469,7 +527,7 @@ mod tests {
+@@ -380,31 +438,66 @@ fn parse_head(head: &[u8]) -> Result<(u16, Vec<(String, String)>), IdeviceError>
+     Ok((status, headers))
+ }
+ 
+-/// Decodes a complete chunked transfer-encoding body.
+-fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, IdeviceError> {
++/// Receives complete HTTP chunks and trailers without waiting for socket EOF.
++async fn read_chunked_body(
++    stream: &mut Box<dyn ReadWrite>,
++    mut pending: Vec<u8>,
++) -> Result<Vec<u8>, IdeviceError> {
+     let err = || IdeviceError::Http("malformed chunked HTTP body".into());
+     let mut out = Vec::new();
+     loop {
+-        // <hex-size>[;ext]\r\n
+-        let line_end = find_subsequence(data, b"\r\n").ok_or_else(err)?;
+-        let size_line = std::str::from_utf8(&data[..line_end]).map_err(|_| err())?;
+-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
++        let line = read_chunk_line(stream, &mut pending).await?;
++        let size_line = std::str::from_utf8(&line).map_err(|_| err())?;
++        let size_hex = size_line.split(';').next().unwrap_or("");
++        if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
++            return Err(err());
++        }
+         let size = usize::from_str_radix(size_hex, 16).map_err(|_| err())?;
+-        data = &data[line_end + 2..];
+         if size == 0 {
+-            break; // last chunk; ignore any trailers
++            let mut trailer_bytes = 0;
++            loop {
++                let trailer = read_chunk_line(stream, &mut pending).await?;
++                trailer_bytes += trailer.len() + 2;
++                if trailer_bytes > 65536 { return Err(err()); }
++                if trailer.is_empty() { return Ok(out); }
++                let Some(colon) = trailer.iter().position(|b| *b == b':') else {
++                    return Err(err());
++                };
++                if colon == 0 || !trailer[..colon].iter().all(|b|
++                    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
++                    || trailer[colon + 1..].iter().any(|b| (*b < 32 && *b != b'\t') || *b == 127) {
++                    return Err(err());
++                }
++            }
+         }
+-        if data.len() < size + 2 {
+-            return Err(err());
++        let end = size.checked_add(2).ok_or_else(err)?;
++        while pending.len() < end {
++            if !read_more(stream, &mut pending).await? {
++                return Err(IdeviceError::Http("connection closed before chunked HTTP body was complete".into()));
++            }
+         }
+-        out.extend_from_slice(&data[..size]);
+-        // Each chunk's data is followed by a CRLF.
+-        if &data[size..size + 2] != b"\r\n" {
+-            return Err(err());
++        if &pending[size..end] != b"\r\n" { return Err(err()); }
++        out.extend_from_slice(&pending[..size]);
++        pending.drain(..end);
++    }
++}
++
++async fn read_chunk_line(
++    stream: &mut Box<dyn ReadWrite>,
++    pending: &mut Vec<u8>,
++) -> Result<Vec<u8>, IdeviceError> {
++    loop {
++        if let Some(end) = find_subsequence(pending, b"\r\n") {
++            if end > 8192 { return Err(IdeviceError::Http("chunked HTTP line exceeds limit".into())); }
++            let line = pending[..end].to_vec();
++            pending.drain(..end + 2);
++            return Ok(line);
++        }
++        if pending.len() > 8192 { return Err(IdeviceError::Http("chunked HTTP line exceeds limit".into())); }
++        if !read_more(stream, pending).await? {
++            return Err(IdeviceError::Http("connection closed before chunked HTTP body was complete".into()));
+         }
+-        data = &data[size + 2..];
+     }
+-    Ok(out)
+ }
+ 
+ #[cfg(feature = "rustls")]
+@@ -469,7 +562,7 @@ mod tests {
  
      #[test]
      fn default_ports_and_path() {
@@ -337,7 +424,7 @@ index 15a8516..6be8f58 100644
          assert_eq!(u.port, 80);
          assert_eq!(u.path, "/TSS/controller?action=2");
  
-@@ -513,6 +571,51 @@ mod tests {
+@@ -513,6 +606,51 @@ mod tests {
          );
      }
  
@@ -389,10 +476,12 @@ index 15a8516..6be8f58 100644
      #[test]
      fn parses_head() {
          let head = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain";
-@@ -522,6 +625,37 @@ mod tests {
+@@ -522,15 +660,48 @@ mod tests {
          assert_eq!(headers[0], ("Content-Length".into(), "5".into()));
      }
  
+-    #[test]
+-    fn decodes_chunked() {
 +    #[tokio::test]
 +    async fn rejects_a_truncated_content_length_body() {
 +        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc";
@@ -424,9 +513,24 @@ index 15a8516..6be8f58 100644
 +        }
 +    }
 +
-     #[test]
-     fn decodes_chunked() {
++    #[tokio::test]
++    async fn decodes_chunked() {
          let body = b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
+-        assert_eq!(decode_chunked(body).unwrap(), b"Wikipedia");
++        let mut stream: Box<dyn crate::ReadWrite> = Box::new(std::io::Cursor::new(Vec::<u8>::new()));
++        assert_eq!(read_chunked_body(&mut stream, body.to_vec()).await.unwrap(), b"Wikipedia");
+     }
+ 
+-    #[test]
+-    fn decodes_chunked_with_extension() {
++    #[tokio::test]
++    async fn decodes_chunked_with_extension() {
+         let body = b"3;name=value\r\nabc\r\n0\r\n\r\n";
+-        assert_eq!(decode_chunked(body).unwrap(), b"abc");
++        let mut stream: Box<dyn crate::ReadWrite> = Box::new(std::io::Cursor::new(Vec::<u8>::new()));
++        assert_eq!(read_chunked_body(&mut stream, body.to_vec()).await.unwrap(), b"abc");
+     }
+ }
 diff --git a/idevice/src/lib.rs b/idevice/src/lib.rs
 index 03a3a6b..f5668bf 100644
 --- a/idevice/src/lib.rs

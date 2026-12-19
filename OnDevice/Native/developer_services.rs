@@ -9,7 +9,7 @@ use crate::model::RemoteMode;
 static DIRECTORY: Mutex<Option<PathBuf>> = Mutex::new(None);
 // 0: idle, 1: armed, 2: checking/installing, 3: mounted, -1: failed.
 static STATUS: AtomicI32 = AtomicI32::new(0);
-// Numeric fields only: stage:u8, error category:u8, subcode:u16, OS error:u16.
+// Numeric fields only: stage:u8, category:u8, subcode:u16, OS error:u16, IO kind:u8.
 // Never store protocol replies, paths, tickets, device identifiers or credentials.
 struct PreparationProgress(AtomicU64);
 static PROGRESS: PreparationProgress = PreparationProgress(AtomicU64::new(0));
@@ -19,9 +19,10 @@ impl PreparationProgress {
     fn fail(&self, error: &IdeviceError) {
         let stage = self.0.load(Ordering::Acquire) & 255;
         let os = match error { IdeviceError::Socket(e) => e.raw_os_error().unwrap_or(0), _ => 0 };
+        let io_kind = match error { IdeviceError::Socket(e) => socket_kind_code(e.kind()), _ => 0 };
         self.0.store(stage | ((error.code() as u64 & 255) << 8)
             | ((error.sub_code() as u64 & 65535) << 16)
-            | ((os as u64 & 65535) << 32), Ordering::Release);
+            | ((os as u64 & 65535) << 32) | (u64::from(io_kind) << 48), Ordering::Release);
     }
     async fn step<T>(&self, stage: u8,
         future: impl std::future::Future<Output = Result<T, IdeviceError>>
@@ -31,6 +32,17 @@ impl PreparationProgress {
             self.fail(&error);
             failure("ddi_install_failed", "Developer preparation failed; see the local stage and numeric error.")
         })
+    }
+}
+
+// Stable app-owned numbers, never Rust enum discriminants or free-form text.
+fn socket_kind_code(kind: std::io::ErrorKind) -> u8 {
+    use std::io::ErrorKind::*;
+    match kind {
+        UnexpectedEof => 1, InvalidData => 2, TimedOut => 3,
+        ConnectionReset => 4, ConnectionAborted => 5, ConnectionRefused => 6,
+        NotConnected => 7, BrokenPipe => 8, AddrNotAvailable => 9,
+        PermissionDenied => 10, Other => 11, _ => 255,
     }
 }
 
@@ -180,9 +192,78 @@ mod tests {
             Err::<(), _>(IdeviceError::Socket(std::io::Error::from_raw_os_error(54)))
         }).await;
         assert!(result.is_err());
-        assert_eq!(progress.0.load(Ordering::Acquire), 8 | (1 << 8) | (54 << 32));
+        assert_eq!(progress.0.load(Ordering::Acquire) & ((1 << 48) - 1), 8 | (1 << 8) | (54 << 32));
         assert!(progress.step(9, async { Ok(()) }).await.is_ok());
         assert_eq!(progress.0.load(Ordering::Acquire), 9);
+    }
+
+    #[test]
+    fn socket_kind_survives_without_an_os_error_number() {
+        let progress = PreparationProgress(AtomicU64::new(6));
+        progress.fail(&IdeviceError::Socket(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof, "private response details")));
+        assert_eq!(progress.0.load(Ordering::Acquire), 6 | (1 << 8) | (1 << 48));
+        assert_eq!(socket_kind_code(std::io::ErrorKind::InvalidData), 2);
+        assert_eq!(socket_kind_code(std::io::ErrorKind::TimedOut), 3);
+    }
+
+    // Exercise the actual vendored HTTP client through a local server. Keeping
+    // the socket open proves completion follows HTTP framing, not TCP EOF.
+    async fn http_reply(reply: Vec<u8>, keep_open: bool, fragmented: bool)
+        -> Result<idevice::http::HttpResponse, IdeviceError>
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let mut bytes = [0u8; 1024];
+                let count = socket.read(&mut bytes).await.unwrap();
+                assert!(count > 0 && request.len() < 8192);
+                request.extend_from_slice(&bytes[..count]);
+            }
+            if fragmented {
+                for byte in reply { socket.write_all(&[byte]).await.unwrap(); tokio::task::yield_now().await; }
+            } else { socket.write_all(&reply).await.unwrap(); }
+            if keep_open { std::future::pending::<()>().await; }
+        });
+        let result = tokio::time::timeout(Duration::from_secs(2),
+            idevice::http::HttpRequest::get(format!("http://{address}/fixture")).send()).await;
+        server.abort();
+        result.expect("HTTP reply must complete without waiting for socket closure")
+    }
+
+    #[tokio::test]
+    async fn chunked_response_finishes_before_socket_close() {
+        let reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
+        assert_eq!(http_reply(reply.to_vec(), true, false).await.unwrap().body, b"Wikipedia");
+    }
+
+    #[tokio::test]
+    async fn fragmented_chunks_extensions_and_trailers_are_consumed() {
+        let reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;name=value\r\nabc\r\n0\r\nX-Status: complete\r\n\r\n";
+        assert_eq!(http_reply(reply.to_vec(), true, true).await.unwrap().body, b"abc");
+    }
+
+    #[tokio::test]
+    async fn truncated_and_malformed_chunked_responses_are_rejected() {
+        for body in [b"3\r\nab".as_slice(), b"3\r\nabc\r\n", b"0\r\n",
+                     b"0\r\nX-Status: incomplete\r\n", b"3\r\nabcXX0\r\n\r\n",
+                     b"FFFFFFFFFFFFFFFF\r\n", b"0\r\ninvalid-trailer\r\n\r\n"] {
+            let mut reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+            reply.extend_from_slice(body);
+            assert!(http_reply(reply, false, false).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn fixed_length_responses_keep_their_completion_and_truncation_checks() {
+        let valid = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
+        assert_eq!(http_reply(valid.to_vec(), true, false).await.unwrap().body, b"abc");
+        let short = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc";
+        assert!(http_reply(short.to_vec(), false, false).await.is_err());
     }
 
     #[test]

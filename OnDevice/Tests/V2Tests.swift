@@ -12,6 +12,10 @@ import Foundation
         check(transfer.osCode == 54, "OS error survives the C boundary")
         let verification = DeveloperPreparationDiagnostic(rawValue: 9 | (109 << 8))
         check(verification.failureMessage.contains("導入結果の確認") && verification.failureMessage.contains("制限時間"), "verification timeout is not reported as transfer failure")
+        let closed = DeveloperPreparationDiagnostic(rawValue: 6 | (1 << 8) | (1 << 48))
+        check(closed.failureMessage.contains("D6-E1-S0-O0-I1") && closed.failureMessage.contains("受信が途中"), "unexpected EOF survives without a raw OS code")
+        let invalid = DeveloperPreparationDiagnostic(rawValue: 6 | (1 << 8) | (2 << 48))
+        check(invalid.failureMessage.contains("通信データの検証"), "invalid data is distinct from a closed response")
         let host = SimulatedHost()
         let control = LocalController(host)
         host.deny = true

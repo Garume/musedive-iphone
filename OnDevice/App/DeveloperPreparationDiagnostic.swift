@@ -7,6 +7,7 @@ struct DeveloperPreparationDiagnostic {
     var category: Int { Int((rawValue >> 8) & 255) }
     var subcode: Int { Int((rawValue >> 16) & 65535) }
     var osCode: Int { Int((rawValue >> 32) & 65535) }
+    var ioKind: Int { Int((rawValue >> 48) & 255) }
 
     var operation: String {
         switch stage {
@@ -27,7 +28,13 @@ struct DeveloperPreparationDiagnostic {
     var failureMessage: String {
         let reason: String
         switch category {
-        case 1: reason = "通信が完了しませんでした。"
+        case 1:
+            switch ioKind {
+            case 1: reason = "応答の受信が途中で終了しました。"
+            case 2: reason = "通信データの検証に失敗しました。"
+            case 3: reason = "通信の制限時間を超えました。"
+            default: reason = "通信が完了しませんでした。"
+            }
         case 3, 4: reason = "暗号化した通信を確立できませんでした。"
         case 12: reason = "署名サーバーとの通信でエラーが発生しました。"
         case 13: reason = "必要な応答を受け取れませんでした。"
@@ -35,6 +42,7 @@ struct DeveloperPreparationDiagnostic {
         case 110: reason = "導入サービスからエラーが返りました。"
         default: reason = "準備は完了していません。"
         }
-        return "\(operation)で停止しました。\(reason)\n診断コード：D\(stage)-E\(category)-S\(subcode)-O\(osCode)"
+        let detail = ioKind == 0 ? "" : "-I\(ioKind)"
+        return "\(operation)で停止しました。\(reason)\n診断コード：D\(stage)-E\(category)-S\(subcode)-O\(osCode)\(detail)"
     }
 }
