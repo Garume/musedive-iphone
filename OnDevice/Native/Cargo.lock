@@ -318,6 +318,7 @@ dependencies = [
  "ed25519-dalek",
  "idevice",
  "plist",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

@@ -44,6 +44,10 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal
           cargo +1.95.0 test --locked --manifest-path OnDevice/Native/Cargo.toml -p musedive-loopback -p device-hub-ffi
+      - name: Check public Apple signing HTTPS endpoint
+        continue-on-error: true
+        run: |
+          cargo +1.95.0 test --locked --manifest-path OnDevice/Native/Cargo.toml -p device-hub-ffi apple_signing_https_probe -- --ignored --nocapture
       - run: bash OnDevice/build.sh check
       - uses: actions/cache/save@v4
         if: always() && steps.native-cache.outputs.cache-hit != 'true'

@@ -207,6 +207,61 @@ mod tests {
         assert_eq!(socket_kind_code(std::io::ErrorKind::TimedOut), 3);
     }
 
+    #[test]
+    fn tls_certificate_failures_keep_numeric_reasons() {
+        use rustls::{Error, CertificateError};
+        for (certificate_error, code) in [
+            (CertificateError::UnknownIssuer, 1001),
+            (CertificateError::Expired, 1002),
+            (CertificateError::NotValidYet, 1003),
+            (CertificateError::NotValidForName, 1004),
+            (CertificateError::Revoked, 1005),
+        ] {
+            let error = IdeviceError::Socket(std::io::Error::new(
+                std::io::ErrorKind::InvalidData, Error::InvalidCertificate(certificate_error)));
+            let progress = PreparationProgress(AtomicU64::new(6));
+            progress.fail(&error);
+            assert_eq!(progress.0.load(Ordering::Acquire),
+                6 | (1 << 8) | ((code as u64) << 16) | (2 << 48));
+        }
+        assert_eq!(IdeviceError::Rustls(Error::NoCertificatesPresented).sub_code(), 1006);
+        assert_eq!(IdeviceError::Rustls(Error::General("private-details".into())).sub_code(), 1007);
+        let error = IdeviceError::Socket(std::io::Error::new(
+            std::io::ErrorKind::InvalidData, "private-details"));
+        assert_eq!(error.sub_code(), 0);
+    }
+
+    #[test]
+    fn apple_root_is_trusted_only_for_the_signing_host() {
+        use rustls::pki_types::{CertificateDer, pem::PemObject};
+        let certificate = CertificateDer::from_pem_slice(include_bytes!(
+            "../../../Vendor/idevice/idevice/src/apple-root-ca.pem")).unwrap();
+        assert_eq!(format!("{:x}", Sha256::digest(certificate.as_ref())),
+            "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024");
+        let mut apple = rustls::RootCertStore::empty();
+        apple.add(certificate).unwrap();
+        for host in ["gs.apple.com", "GS.APPLE.COM"] {
+            assert!(idevice::http::tls_root_store(host).unwrap().roots.contains(&apple.roots[0]),
+                "Apple signing endpoint must trust the official Apple root");
+        }
+        for host in ["example.com", "gs.apple.com.example.com", "evilgs.apple.com", "apple.com"] {
+            assert!(!idevice::http::tls_root_store(host).unwrap().roots.contains(&apple.roots[0]));
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "contacts the public Apple signing endpoint; no device data is sent"]
+    async fn apple_signing_https_probe() {
+        let reply = tokio::time::timeout(Duration::from_secs(30),
+            idevice::http::HttpRequest::get("https://gs.apple.com/TSS/controller?action=2")
+                .https_only().send()).await.expect("Apple signing HTTPS probe timed out");
+        match reply {
+            Ok(reply) => assert!((100..600).contains(&reply.status)),
+            Err(error) => panic!("Apple signing HTTPS probe failed: category={}, subcode={}",
+                error.code(), error.sub_code()),
+        }
+    }
+
     // Exercise the actual vendored HTTP client through a local server. Keeping
     // the socket open proves completion follows HTTP framing, not TCP EOF.
     async fn http_reply(reply: Vec<u8>, keep_open: bool, fragmented: bool)

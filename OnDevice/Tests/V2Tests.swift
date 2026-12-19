@@ -16,6 +16,12 @@ import Foundation
         check(closed.failureMessage.contains("D6-E1-S0-O0-I1") && closed.failureMessage.contains("受信が途中"), "unexpected EOF survives without a raw OS code")
         let invalid = DeveloperPreparationDiagnostic(rawValue: 6 | (1 << 8) | (2 << 48))
         check(invalid.failureMessage.contains("通信データの検証"), "invalid data is distinct from a closed response")
+        let issuer = DeveloperPreparationDiagnostic(rawValue: 6 | (1 << 8) | (1001 << 16) | (2 << 48))
+        check(issuer.failureMessage.contains("証明書の発行元") && issuer.failureMessage.contains("D6-E1-S1001-O0-I2"), "unknown issuer has its own numeric diagnostic")
+        let expired = DeveloperPreparationDiagnostic(rawValue: 6 | (1 << 8) | (1002 << 16) | (2 << 48))
+        check(expired.failureMessage.contains("有効期限"), "expired certificate is distinct from unknown issuer")
+        let hostname = DeveloperPreparationDiagnostic(rawValue: 6 | (3 << 8) | (1004 << 16))
+        check(hostname.failureMessage.contains("接続先"), "direct TLS errors retain hostname classification without exposing names")
         let host = SimulatedHost()
         let control = LocalController(host)
         host.deny = true

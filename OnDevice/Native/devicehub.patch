@@ -1,5 +1,5 @@
 diff --git a/BuildSupport/bootstrap_idevice.py b/BuildSupport/bootstrap_idevice.py
-index a9f044f..07e2007 100755
+index a9f044f..3f347ea 100755
 --- a/BuildSupport/bootstrap_idevice.py
 +++ b/BuildSupport/bootstrap_idevice.py
 @@ -19,9 +19,9 @@ from pathlib import Path
@@ -7,10 +7,10 @@ index a9f044f..07e2007 100755
  IDEVICE_REVISION = "a64b8867815b3da17b5c927531bdba877e8456ef"
  IDEVICE_PATCH_SHA256 = (
 -    "6654ef68a966f5a05e04470d08871e1f70f5b4747eb4d5865b6fcb2ea32d00bd"
-+    "457f17e883482b76da911e45ac930e277594e7b89d9a376490343bc8377b85f2"
++    "ece397257aad3b12759ba1033e5e7a4c8097e8bf067d31bb3881e8e48394e7cd"
  )
 -IDEVICE_TREE_SHA256 = "80f7c0dd46982e888a7d6f6d209720ca492723ddc57bc7255c2ea1a6e19e3ee2"
-+IDEVICE_TREE_SHA256 = "57328111aa181cf55097a99947f0537137686c4a2e251ae38ecea3ba0c70a8e4"
++IDEVICE_TREE_SHA256 = "db8f6a0e92e417b0283998c807265f0cfaffad39a873d59f1c1886ebfd62f7b9"
  
  
  class BootstrapError(RuntimeError):
@@ -296,13 +296,14 @@ index f24ee0d..5942344 100644
          }
      }
 diff --git a/Rust/DeviceHubFFI/Cargo.toml b/Rust/DeviceHubFFI/Cargo.toml
-index 69c5a51..cfe19c2 100644
+index 69c5a51..5335263 100644
 --- a/Rust/DeviceHubFFI/Cargo.toml
 +++ b/Rust/DeviceHubFFI/Cargo.toml
-@@ -12,9 +12,10 @@ crate-type = ["rlib", "staticlib"]
+@@ -12,9 +12,11 @@ crate-type = ["rlib", "staticlib"]
  name = "device_hub_ffi"
  
  [dependencies]
++rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 +sha2 = "0.10"
  crc32fast = "1.5"
  ed25519-dalek = { version = "2.2", features = ["zeroize"] }
@@ -432,10 +433,10 @@ index 0000000..a283cfd
 +}
 diff --git a/Rust/DeviceHubFFI/src/musedive_developer_services.rs b/Rust/DeviceHubFFI/src/musedive_developer_services.rs
 new file mode 100644
-index 0000000..b22b5e2
+index 0000000..b0aca6f
 --- /dev/null
 +++ b/Rust/DeviceHubFFI/src/musedive_developer_services.rs
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,361 @@
 +//! App-owned, explicit, one-shot DDI installation on the existing authenticated tunnel.
 +use std::{ffi::{c_char, CStr}, path::PathBuf, sync::{Mutex, atomic::{AtomicI32, AtomicU64, Ordering}}, time::Duration};
 +use idevice::{provider::RsdProvider, rsd::RsdHandshake, services::cryptexd::{self, Cryptex1Assets, CryptexdClient, CryptexInstallRequest, CryptexdError}};
@@ -643,6 +644,61 @@ index 0000000..b22b5e2
 +        assert_eq!(progress.0.load(Ordering::Acquire), 6 | (1 << 8) | (1 << 48));
 +        assert_eq!(socket_kind_code(std::io::ErrorKind::InvalidData), 2);
 +        assert_eq!(socket_kind_code(std::io::ErrorKind::TimedOut), 3);
++    }
++
++    #[test]
++    fn tls_certificate_failures_keep_numeric_reasons() {
++        use rustls::{Error, CertificateError};
++        for (certificate_error, code) in [
++            (CertificateError::UnknownIssuer, 1001),
++            (CertificateError::Expired, 1002),
++            (CertificateError::NotValidYet, 1003),
++            (CertificateError::NotValidForName, 1004),
++            (CertificateError::Revoked, 1005),
++        ] {
++            let error = IdeviceError::Socket(std::io::Error::new(
++                std::io::ErrorKind::InvalidData, Error::InvalidCertificate(certificate_error)));
++            let progress = PreparationProgress(AtomicU64::new(6));
++            progress.fail(&error);
++            assert_eq!(progress.0.load(Ordering::Acquire),
++                6 | (1 << 8) | ((code as u64) << 16) | (2 << 48));
++        }
++        assert_eq!(IdeviceError::Rustls(Error::NoCertificatesPresented).sub_code(), 1006);
++        assert_eq!(IdeviceError::Rustls(Error::General("private-details".into())).sub_code(), 1007);
++        let error = IdeviceError::Socket(std::io::Error::new(
++            std::io::ErrorKind::InvalidData, "private-details"));
++        assert_eq!(error.sub_code(), 0);
++    }
++
++    #[test]
++    fn apple_root_is_trusted_only_for_the_signing_host() {
++        use rustls::pki_types::{CertificateDer, pem::PemObject};
++        let certificate = CertificateDer::from_pem_slice(include_bytes!(
++            "../../../Vendor/idevice/idevice/src/apple-root-ca.pem")).unwrap();
++        assert_eq!(format!("{:x}", Sha256::digest(certificate.as_ref())),
++            "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024");
++        let mut apple = rustls::RootCertStore::empty();
++        apple.add(certificate).unwrap();
++        for host in ["gs.apple.com", "GS.APPLE.COM"] {
++            assert!(idevice::http::tls_root_store(host).unwrap().roots.contains(&apple.roots[0]),
++                "Apple signing endpoint must trust the official Apple root");
++        }
++        for host in ["example.com", "gs.apple.com.example.com", "evilgs.apple.com", "apple.com"] {
++            assert!(!idevice::http::tls_root_store(host).unwrap().roots.contains(&apple.roots[0]));
++        }
++    }
++
++    #[tokio::test]
++    #[ignore = "contacts the public Apple signing endpoint; no device data is sent"]
++    async fn apple_signing_https_probe() {
++        let reply = tokio::time::timeout(Duration::from_secs(30),
++            idevice::http::HttpRequest::get("https://gs.apple.com/TSS/controller?action=2")
++                .https_only().send()).await.expect("Apple signing HTTPS probe timed out");
++        match reply {
++            Ok(reply) => assert!((100..600).contains(&reply.status)),
++            Err(error) => panic!("Apple signing HTTPS probe failed: category={}, subcode={}",
++                error.code(), error.sub_code()),
++        }
 +    }
 +
 +    // Exercise the actual vendored HTTP client through a local server. Keeping
