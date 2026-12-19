@@ -43,7 +43,7 @@ private struct LocalView: View {
                             isPresented: $confirming, titleVisibility: .visible) {
             Button("開始する") { acceptedProvider = session.provider; Task { await session.start() } }
             if !session.clipboard {
-                Button("日本語の貼り付けも許可して開始") {
+                Button("共有クリップボードへの書き込みも許可して開始") {
                     session.clipboard = true; acceptedProvider = session.provider
                     Task { await session.start() }
                 }
@@ -120,6 +120,7 @@ private struct LocalView: View {
                             Text("自分で対象アプリに切り替える").tag(false)
                         }
                         Toggle("日本語などの貼り付けを許可", isOn: $session.clipboard)
+                        Text("貼り付けはクリップボードを上書きします。内容は自動消去されず、ほかの Apple 端末に同期される場合があります。").font(.footnote)
                     }
                     Button(session.provider == .muse ? "Muse の依頼を開始" : "依頼を開始") {
                         if acceptedProvider == session.provider { Task { await session.start() } }
@@ -196,6 +197,7 @@ private struct LocalView: View {
             }
             Section("4　文字入力") {
                 Toggle("日本語などの貼り付けを許可", isOn: $session.clipboard).disabled(session.busy)
+                Text("貼り付けはクリップボードを上書きします。内容は自動消去されず、ほかの Apple 端末に同期される場合があります。").font(.footnote)
                 Text("許可するとコピー済みの内容を上書きします。依頼に沿った通常の文字入力は、一回ずつの確認なしで進めます。")
                     .font(.footnote)
             }

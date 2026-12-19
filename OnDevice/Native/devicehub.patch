@@ -799,7 +799,7 @@ index 0000000..b0aca6f
 +    }
 +}
 diff --git a/Rust/DeviceHubFFI/src/protocol.rs b/Rust/DeviceHubFFI/src/protocol.rs
-index 62f4d7c..1616392 100644
+index 62f4d7c..4c615d3 100644
 --- a/Rust/DeviceHubFFI/src/protocol.rs
 +++ b/Rust/DeviceHubFFI/src/protocol.rs
 @@ -227,6 +227,10 @@ async fn run_remote(
@@ -861,7 +861,7 @@ index 62f4d7c..1616392 100644
 +            let cancellation = cancellation.ok_or_else(|| PublicFailure::new(
 +                "invalid_state", "png_input", false, "Missing owned cancellation channel."))?;
 +            run_png_input_probe(&readiness, &mut adapter, &mut handshake, &emitter,
-+                                controls, cancellation).await
++                                controls, cancellation, media.generation).await
 +        }
          RemoteMode::Screenshot => {
              capture_screenshot(&readiness, &mut adapter, &mut handshake, &emitter).await?;
@@ -875,7 +875,7 @@ index 62f4d7c..1616392 100644
      emitter.phase(
          DhConnectionPhase::CapturingScreenshot,
          DhSessionState::Connected,
-@@ -494,7 +531,123 @@ async fn capture_screenshot(
+@@ -494,7 +531,246 @@ async fn capture_screenshot(
              "The target returned an invalid PNG screenshot.",
          )
      })?;
@@ -886,6 +886,96 @@ index 62f4d7c..1616392 100644
 +
 +// Phone Probe: PNG capture and authenticated input share one owned session.
 +// The capture future is retained while input is serviced, never restarted by a tap.
++
++// Optional CoreDevice actions are scoped to the authenticated PNG session.
++// One in-flight operation, never replayed on a new connection.
++mod local_services {
++
++    use crate::abi::DhGeneration;
++    use std::sync::{Arc, Mutex, atomic::{AtomicI32, AtomicU64, Ordering}};
++    use tokio::sync::mpsc;
++    use zeroize::Zeroizing;
++
++    pub(super) enum Action { Launch(&'static str), Paste(Zeroizing<String>) }
++    pub(super) struct Request {
++        pub(super) action: Action,
++        pub(super) status: Arc<AtomicI32>,
++    }
++    struct Endpoint {
++        generation: DhGeneration,
++        sender: mpsc::Sender<Request>,
++        ticket: u64,
++        status: Arc<AtomicI32>,
++    }
++    static CURRENT: Mutex<Option<Endpoint>> = Mutex::new(None);
++    static NEXT: AtomicU64 = AtomicU64::new(1);
++
++    pub(super) struct Lease(DhGeneration);
++    impl Drop for Lease {
++        fn drop(&mut self) {
++            if let Ok(mut slot) = CURRENT.lock() {
++                if slot.as_ref().is_some_and(|e| e.generation == self.0) { *slot = None; }
++            }
++        }
++    }
++    pub(super) fn bind(generation: DhGeneration) -> (Lease, mpsc::Receiver<Request>) {
++        let (sender, receiver) = mpsc::channel(1);
++        if let Ok(mut slot) = CURRENT.lock() {
++            *slot = Some(Endpoint { generation, sender, ticket: 0, status: Arc::new(AtomicI32::new(-1)) });
++        }
++        (Lease(generation), receiver)
++    }
++
++    /// # Safety
++    /// For paste the bytes must be readable for len bytes during this call.
++    #[unsafe(no_mangle)]
++    pub unsafe extern "C" fn md_action_start(high: u64, low: u64, kind: i32, bytes: *const u8, len: usize) -> u64 {
++        let Ok(mut slot) = CURRENT.lock() else { return 0 };
++        let Some(e) = slot.as_mut() else { return 0 };
++        if e.generation != (DhGeneration { high, low }) || e.status.load(Ordering::Acquire) == 0 { return 0 }
++        let action = match kind {
++            1 => Action::Launch("com.apple.calculator"),
++            2 => Action::Launch("com.apple.mobilenotes"),
++            3 if !bytes.is_null() && (1..=4096).contains(&len) => {
++                let data = unsafe { std::slice::from_raw_parts(bytes, len) };
++                let Ok(text) = std::str::from_utf8(data) else { return 0 };
++                Action::Paste(Zeroizing::new(text.to_owned()))
++            }
++            _ => return 0,
++        };
++        let status = Arc::new(AtomicI32::new(0));
++        if e.sender.try_send(Request { action, status: status.clone() }).is_err() { return 0 }
++        e.ticket = NEXT.fetch_add(1, Ordering::Relaxed);
++        e.status = status;
++        e.ticket
++    }
++
++    #[unsafe(no_mangle)]
++    pub extern "C" fn md_action_poll(ticket: u64, cancel: i32) -> i32 {
++        let Ok(slot) = CURRENT.lock() else { return -1 };
++        let Some(e) = slot.as_ref().filter(|e| e.ticket == ticket && ticket != 0) else { return -1 };
++        if cancel != 0 { e.status.store(-1, Ordering::Release); }
++        e.status.load(Ordering::Acquire)
++    }
++
++    #[cfg(test)]
++    #[test]
++    fn actions_are_generation_bound_and_never_replayed() {
++        let (lease, mut rx) = bind(DhGeneration { high: 2, low: 7 });
++        let start = |low, kind| unsafe { md_action_start(2, low, kind, std::ptr::null(), 0) };
++        assert_eq!(start(8, 1), 0);
++        assert_eq!(start(7, 3), 0);
++        assert_eq!(start(7, 4), 0);
++        let ticket = start(7, 1);
++        assert_ne!(ticket, 0);
++        assert_eq!(start(7, 2), 0);
++        assert_eq!(md_action_poll(ticket, 1), -1);
++        assert_eq!(rx.try_recv().unwrap().status.load(Ordering::Acquire), -1);
++        drop(lease);
++        assert_eq!(start(7, 1), 0);
++    }
++}
++
 +async fn run_png_input_probe(
 +    readiness: &DeveloperReady,
 +    adapter: &mut tcp::handle::AdapterHandle,
@@ -893,6 +983,7 @@ index 62f4d7c..1616392 100644
 +    emitter: &EventEmitter,
 +    mut controls: ControlGate,
 +    mut cancellation: tokio::sync::watch::Receiver<bool>,
++    generation: crate::abi::DhGeneration,
 +) -> Result<(), PublicFailure> {
 +    for name in [UNIVERSAL_HID_SERVICE, INDIGO_HID_SERVICE, ORIENTATION_SERVICE] {
 +        require_prepared_service(handshake, name)?;
@@ -909,6 +1000,14 @@ index 62f4d7c..1616392 100644
 +    let keyboard_service_id = stage(INPUT_TIMEOUT, input_service_connection_failed(),
 +        universal_hid.create_keyboard_service(&KeyboardServiceConfiguration::default())).await?;
 +    tokio::time::sleep(Duration::from_millis(300)).await;
++    use idevice::core_device::{AppServiceClient, PasteboardServiceClient};
++    use std::sync::atomic::Ordering;
++    use local_services::Action;
++    let mut apps = tokio::time::timeout(INPUT_TIMEOUT,
++        AppServiceClient::connect_rsd(adapter, handshake)).await.ok().and_then(Result::ok);
++    let mut board = tokio::time::timeout(INPUT_TIMEOUT,
++        PasteboardServiceClient::connect_rsd(adapter, handshake)).await.ok().and_then(Result::ok);
++    let (_lease, mut requests) = local_services::bind(generation);
 +    controls.enable_input();
 +    emitter.input_ready()?;
 +    let mut cleanup = InputCleanupState::default();
@@ -937,6 +1036,30 @@ index 62f4d7c..1616392 100644
 +            tokio::select! {
 +                biased;
 +                _ = cancellation.changed() => break 'probe Ok(()),
++                request = requests.recv() => {
++                    let Some(request) = request else { break 'probe Ok(()) };
++                    if request.status.load(Ordering::Acquire) != 0 { continue; }
++                    let operation = async {
++                        match request.action {
++                            Action::Launch(bundle) => {
++                                let client = apps.as_mut()?;
++                                let result = client.launch_application(bundle, &[], false, false, None, None, None).await.ok()?;
++                                (result.pid != 0).then_some(())
++                            }
++                            Action::Paste(text) => {
++                                board.as_mut()?.set_text(&text, "general").await.ok()
++                            }
++                        }
++                    };
++                    let outcome = tokio::select! {
++                        _ = cancellation.changed() => break 'probe Ok(()),
++                        reply = tokio::time::timeout(INPUT_TIMEOUT, operation) => reply,
++                    };
++                    let success = matches!(outcome, Ok(Some(())));
++                    let _ = request.status.compare_exchange(0, if success { 1 } else { -1 },
++                        Ordering::AcqRel, Ordering::Acquire);
++                    if outcome.is_err() { break 'probe Err(input_service_connection_failed()); }
++                }
 +                command = controls.receive() => {
 +                    let Some(command) = command else {
 +                        break 'probe Err(PublicFailure::new("control_channel_closed",
@@ -1000,7 +1123,7 @@ index 62f4d7c..1616392 100644
  }
  
  fn nonzero_video_ssrc(identifier: uuid::Uuid) -> u32 {
-@@ -737,7 +887,7 @@ async fn run_control_stream(
+@@ -737,7 +1013,7 @@ async fn run_control_stream(
                  let trace_label = input_trace_label(&command);
                  if let Err(failure) = handle_control_command(
                          command,
@@ -1009,7 +1132,7 @@ index 62f4d7c..1616392 100644
                          VIDEO_SENDER_PORT,
                          &mut universal_hid,
                          keyboard_service_id,
-@@ -1127,7 +1277,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
+@@ -1127,7 +1403,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
  #[allow(clippy::too_many_arguments)]
  async fn handle_control_command(
      command: ControlCommand,
@@ -1018,7 +1141,7 @@ index 62f4d7c..1616392 100644
      remote_video_port: u16,
      universal_hid: &mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
      keyboard_service_id: u64,
-@@ -1137,6 +1287,7 @@ async fn handle_control_command(
+@@ -1137,6 +1413,7 @@ async fn handle_control_command(
  ) -> Result<(), PublicFailure> {
      match command {
          ControlCommand::VideoControlDatagram(datagram) => video_udp
@@ -1026,7 +1149,7 @@ index 62f4d7c..1616392 100644
              .send_to(remote_video_port, datagram.bytes)
              .await
              .map_err(|_| video_control_delivery_failed()),
-@@ -1862,6 +2013,23 @@ async fn verify_developer_readiness(
+@@ -1862,6 +2139,23 @@ async fn verify_developer_readiness(
      provider: &mut impl RsdProvider,
      handshake: &mut RsdHandshake,
  ) -> Result<DeveloperReady, PublicFailure> {
@@ -1050,7 +1173,7 @@ index 62f4d7c..1616392 100644
      let service_name = ImageMounter::rsd_service_name();
      if !handshake.services.contains_key(service_name.as_ref()) {
          return Err(developer_image_unavailable());
-@@ -3113,6 +3281,41 @@ mod tests {
+@@ -3113,6 +3407,41 @@ mod tests {
          assert!(!failure.retryable);
      }
  
@@ -1093,9 +1216,17 @@ index 62f4d7c..1616392 100644
      fn advertised_required_service_passes_the_compatibility_gate() {
          let handshake = RsdHandshake {
 diff --git a/Rust/DeviceHubFFI/src/session.rs b/Rust/DeviceHubFFI/src/session.rs
-index 20420f8..77c798e 100644
+index 20420f8..4443661 100644
 --- a/Rust/DeviceHubFFI/src/session.rs
 +++ b/Rust/DeviceHubFFI/src/session.rs
+@@ -406,6 +406,6 @@ pub(crate) struct MediaEmitter {
+     callback_context: usize,
+     enabled: Arc<AtomicBool>,
+     gate: Arc<StdMutex<()>>,
+-    generation: DhGeneration,
++    pub(crate) generation: DhGeneration,
+     sequence: Arc<AtomicU64>,
+ }
 @@ -1172,7 +1172,7 @@ fn run_worker(
      let is_control_stream = matches!(
          &operation,

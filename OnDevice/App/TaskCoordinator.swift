@@ -85,8 +85,8 @@ final class TaskCoordinator: ObservableObject, LocalHost {
     }
 
     var state: PhoneConnectionState { device.state }
-    @Published var clipboard = UserDefaults.standard.bool(forKey: "local.clipboard") {
-        didSet { UserDefaults.standard.set(clipboard, forKey: "local.clipboard") }
+    @Published var clipboard = UserDefaults.standard.bool(forKey: "local.deviceClipboard") {
+        didSet { UserDefaults.standard.set(clipboard, forKey: "local.deviceClipboard") }
     }
     @Published var listening = false
     @Published var hasNote = false
@@ -506,7 +506,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
 
     func emit(_ event: LocalEvent, for token: LocalContext) async throws {
         guard event == .input(.releaseAll) || context == token else { throw LocalFailure("Stale input") }
-        try await device.emit(event, for: token, clipboard: clipboard)
+        try await device.emit(event, for: token, clipboard: clipboard, valid: { self.context == token && self.clipboard })
     }
 
     func upload(_ data: Data, path: String) async -> Bool {

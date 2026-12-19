@@ -52,6 +52,8 @@ import CoreGraphics
         check((try? DirectAction.parse(#"{"action":"key","key":"power"}"#)) == nil, "unknown key never reaches the phone")
         check((try? DirectAction.parse(#"{"action":"tap","x":1,"y":1,"confirmation":true}"#)) == nil, "invalid confirmation is rejected")
 
+        check(BuiltinApp(names: ["計算機"]) == .calculator && BuiltinApp(names: ["電卓"]) == .calculator, "Japanese Calculator names")
+        check(BuiltinApp(names: ["Notes"]) == .notes && BuiltinApp(names: ["My Notes"]) == nil, "only exact built-in aliases")
         let phone = WorkflowPhone()
         let transport = phone.context!.generation
         let controller = LocalController(phone)
@@ -127,6 +129,8 @@ import CoreGraphics
     func emit(_ event: LocalEvent, for token: LocalContext) async throws {
         events.append(event)
         switch event {
+        case .launch(.calculator): screen = "calculator"
+        case .launch(.notes): screen = "notes"
         case .home: screen = "home"
         case .search: screen = "search"; query = ""
         case .input(.character(let c)):

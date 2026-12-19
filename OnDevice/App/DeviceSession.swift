@@ -8,6 +8,7 @@ import Combine
 import UIKit
 import Vision
 import OSLog
+import MuseLoopback
 
 private extension PhoneConnectionState {
     var diagnostic: String {
@@ -107,19 +108,34 @@ private extension PhoneConnectionState {
 
     private func matches(_ token: LocalContext) -> Bool { context(grant: token.grant) == token }
 
-    func emit(_ event: LocalEvent, for token: LocalContext, clipboard: Bool) async throws {
-        guard let connection, event == .input(.releaseAll) || matches(token) else { throw LocalFailure("Stale input") }
-        if case .paste(let text) = event {
-            guard clipboard else { throw LocalFailure("Clipboard disabled") }
-            let board = UIPasteboard.general
-            board.setItems([["public.utf8-plain-text": text]],
-                           options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(30)])
-            guard board.string == text else { throw LocalFailure("Clipboard write unconfirmed") }
+    private func service(_ kind: Int32, token: LocalContext, text: String = "") async throws {
+        var uuid = token.generation.uuid
+        let bytes = withUnsafeBytes(of: &uuid) { Array($0) }
+        let high = bytes.prefix(8).reduce(UInt64.zero) { ($0 << 8) | UInt64($1) }
+        let low = bytes.suffix(8).reduce(UInt64.zero) { ($0 << 8) | UInt64($1) }
+        let ticket = Array(text.utf8).withUnsafeBufferPointer {
+            md_action_start(high, low, kind, $0.baseAddress, UInt($0.count))
         }
-        let command = event.native(for: token)
+        guard ticket != 0 else { throw LocalFailure("端末サービスを開始できませんでした") }
+        let until = ContinuousClock.now + .seconds(5)
+        while !Task.isCancelled, ContinuousClock.now < until {
+            switch md_action_poll(ticket, 0) {
+            case 1: return
+            case 0: try? await Task.sleep(for: .milliseconds(30))
+            default: throw LocalFailure("端末サービスの応答を確認できませんでした")
+            }
+        }
+        _ = md_action_poll(ticket, 1)
+        throw LocalFailure("操作の結果が不明なため停止しました")
+    }
+
+    func emit(_ event: LocalEvent, for token: LocalContext, clipboard: Bool,
+              valid: @MainActor () -> Bool = { true }) async throws {
+        guard let connection, event == .input(.releaseAll) || matches(token) else { throw LocalFailure("Stale input") }
         sequence += 1
         let id = sequence
         let kind = switch event {
+        case .launch: "launch"
         case .home: "home"
         case .search: "search"
         case .paste: "paste"
@@ -127,7 +143,17 @@ private extension PhoneConnectionState {
         }
         trace("\(kind).send #\(id)")
         do {
-            try await connection.send(command, generation: token.generation)
+            if case .launch(let app) = event {
+                try await service(app.rawValue, token: token)
+            } else if let command = event.native(for: token) {
+                if case .paste(let text) = event {
+                    guard clipboard else { throw LocalFailure("Clipboard disabled") }
+                    try await service(3, token: token, text: text)
+                    try Task.checkCancellation()
+                    guard valid(), matches(token) else { throw LocalFailure("Stale paste") }
+                }
+                try await connection.send(command, generation: token.generation)
+            } else { throw LocalFailure("Unsupported input") }
             trace("\(kind).returned #\(id)")
         } catch {
             trace("\(kind).failed #\(id) code=\((error as NSError).code)")

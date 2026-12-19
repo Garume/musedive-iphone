@@ -12,7 +12,19 @@ struct LocalContext: Equatable {
     let pixelsHigh: Int
 }
 
+enum BuiltinApp: Int32 {
+    case calculator = 1, notes = 2
+    init?(names: [String]) {
+        guard let first = names.first else { return nil }
+        let variants = LocalAppNames.variants(first).map(LocalInput.fold)
+        if variants.contains("calculator") { self = .calculator }
+        else if variants.contains("notes") { self = .notes }
+        else { return nil }
+    }
+}
+
 enum LocalEvent: Equatable {
+    case launch(BuiltinApp)
     case input(PhoneInputEvent)
     case home, search, enter, delete, space, tab, escape, selectAll
     case paste(String)
@@ -263,6 +275,10 @@ enum LocalEvent: Equatable {
     }
 
     func open(_ names: [String]) async throws {
+        if let app = BuiltinApp(names: names) {
+            try await send(.launch(app))
+            return
+        }
         let query = try LocalAppNames.query(names, clipboard: host.clipboard)
         // send and type each wait for a fresh post-input frame.
         try await send(.home)

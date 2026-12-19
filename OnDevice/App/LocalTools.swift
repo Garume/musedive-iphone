@@ -59,7 +59,7 @@ struct LocalLabel {
 enum LocalAppNames {
     /// Spotlight accepts multiple localized names; still tap only an exact, unique result.
     static func variants(_ name: String) -> [String] {
-        let builtins = [["メモ", "Notes"], ["電卓", "Calculator"], ["設定", "Settings"],
+        let builtins = [["メモ", "Notes"], ["計算機", "電卓", "Calculator"], ["設定", "Settings"],
                         ["写真", "Photos"], ["カレンダー", "Calendar"], ["時計", "Clock"],
                         ["マップ", "Maps"], ["メール", "Mail"], ["リマインダー", "Reminders"]]
         guard let group = builtins.first(where: { $0.map(LocalInput.fold).contains(LocalInput.fold(name)) }) else { return [name] }
