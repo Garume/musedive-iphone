@@ -4,7 +4,7 @@ import DeviceHubCore
 
 extension LocalEvent {
     /// The caller verifies clipboard writes before delivering a paste shortcut.
-    func native(for token: LocalContext) -> DeviceCommand {
+    func native(for token: LocalContext) -> DeviceCommand? {
         func point(_ x: Double, _ y: Double) -> TargetPixelPoint {
             .init(x: x * Double(token.pixelsWide), y: y * Double(token.pixelsHigh))
         }
@@ -16,6 +16,7 @@ extension LocalEvent {
             command = .touch(.init(contactID: 0, point: point(x, y), phase: edge))
         case .input(.character(let c)): command = .keyTap(.character(c), modifiers: [])
         case .input(.releaseAll): command = .releaseAllInput
+        case .launch: return nil // CoreDevice service, no HID fallback.
         case .home: command = .buttonTap(.home)
         case .search: command = .keyTap(.space, modifiers: .command)
         case .space: command = .keyTap(.space, modifiers: [])

@@ -1,0 +1,30 @@
+{
+  "baseURL": "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/a9ae4c1c47105d195d860badf04c0e2a835b99d8/PersonalizedImages/Xcode_iOS_DDI_Cryptex/",
+  "files": [
+    {
+      "name": "BuildManifest.plist",
+      "size": 804097,
+      "sha256": "537391eb2f37e604fc693f422c1568af97220067853e663391ba3e8258569d6e"
+    },
+    {
+      "name": "Image.dmg",
+      "size": 17239040,
+      "sha256": "500d4139f7963650e6c796d950267ed38909e7d183ad26bba073257529bfe173"
+    },
+    {
+      "name": "Image.dmg.trustcache",
+      "size": 1851,
+      "sha256": "2719aa3f1c99245432512116fb8a56d55ec224c706e545772d4c17c1233ac475"
+    },
+    {
+      "name": "Image.dmg.cryptex_info",
+      "size": 428,
+      "sha256": "0180ee20ce5daa7978fe38f24c742361726789ea6af82c3c1d2afc480734a531"
+    },
+    {
+      "name": "Image.dmg.root_hash",
+      "size": 229,
+      "sha256": "5f3281961396be5fe008e11641ffc25c7db24c11d3789ff0c4ff0fa6d47b94ca"
+    }
+  ]
+}

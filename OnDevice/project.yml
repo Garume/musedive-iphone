@@ -1,0 +1,146 @@
+name: MuseDiveLocal
+options:
+  deploymentTarget:
+    iOS: "27.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+packages:
+  CellUse:
+    path: .
+  CellUseNative:
+    path: Runtime
+  DeviceHubKit:
+    path: .build/devicehub/Packages/DeviceHubKit
+targets:
+  DeviceHubPrivateMedia:
+    type: framework
+    platform: iOS
+    sources:
+      - path: .build/devicehub/Sources/DeviceHubPrivateMedia/DHAVConferenceReceiver.mm
+      - path: .build/devicehub/Sources/DeviceHubPrivateMedia/include
+        headerVisibility: public
+    dependencies:
+      - sdk: Foundation.framework
+      - sdk: QuartzCore.framework
+    settings:
+      base:
+        CLANG_CXX_LANGUAGE_STANDARD: "c++20"
+        CLANG_ENABLE_MODULES: YES
+        CLANG_ENABLE_OBJC_ARC: YES
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        MACH_O_TYPE: staticlib
+        PRODUCT_MODULE_NAME: DeviceHubPrivateMedia
+        SKIP_INSTALL: YES
+  DeviceHubLive:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: .build/devicehub/Sources/DeviceHubLive
+    dependencies:
+      - framework: .build/devicehub/Rust/Artifacts/DeviceHubFFI.xcframework
+        embed: false
+        link: false
+      - target: DeviceHubPrivateMedia
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubCore
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubClient
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubDiagnostics
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubPersistence
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubTransport
+        link: false
+    settings:
+      base:
+        DEFINES_MODULE: YES
+        PRODUCT_MODULE_NAME: DeviceHubLive
+        SKIP_INSTALL: YES
+        SWIFT_INSTALL_OBJC_HEADER: NO
+  MuseDiveLocal:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../../OnDevice/App
+      - path: ../../Sources/Core/CommandGate.swift
+      - path: ../../Sources/Core/PilotPlan.swift
+      - path: ../../Sources/Core/MuseCallProbe.swift
+      - path: ../../Sources/Core/MuseVoice.swift
+      - path: ../../Sources/Core/MusePairing.swift
+      - path: ../../Sources/Core/MuseNoise.swift
+      - path: ../../Sources/App/IntentTrace.swift
+      - path: ../../Sources/App/Assets.xcassets
+      - path: ../../Sources/Device/MuseBridge.swift
+      - path: ../../Sources/Device/MuseBridge+CallProbe.swift
+      - path: ../../Sources/Device/MuseBridge+Voice.swift
+      - path: ../../Sources/Device/VoiceIO.swift
+      - path: ../loopback/Loopback-Licenses
+        buildPhase: resources
+        type: folder
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      - path: LICENSE
+        buildPhase: resources
+      - path: NOTICE
+        buildPhase: resources
+      - path: Licenses/DeviceHub-MIT.txt
+        buildPhase: resources
+      - path: .build/devicehub/Licenses
+        buildPhase: resources
+        type: folder
+    configFiles:
+      Debug: Config/Project.xcconfig
+      Release: Config/Project.xcconfig
+    dependencies:
+      - target: DeviceHubLive
+        embed: false
+      - target: DeviceHubPrivateMedia
+        embed: false
+      - framework: .build/devicehub/Rust/Artifacts/DeviceHubFFI.xcframework
+        embed: false
+      - package: CellUseNative
+        product: PhoneProbeCore
+      - package: CellUseNative
+        product: CellUseRuntime
+      - package: CellUse
+      - package: DeviceHubKit
+        product: DeviceHubMedia
+      - package: DeviceHubKit
+        product: DeviceHubCore
+      - package: DeviceHubKit
+        product: DeviceHubClient
+      - package: DeviceHubKit
+        product: DeviceHubDiagnostics
+      - package: DeviceHubKit
+        product: DeviceHubPersistence
+      - package: DeviceHubKit
+        product: DeviceHubTransport
+    settings:
+      base:
+        INFOPLIST_FILE: LocalInfo.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) CELL_USE"
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(PROJECT_DIR)/../../OnDevice/Loopback/include"
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID)
+        DEVELOPMENT_TEAM: $(PROBE_TEAM)
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+schemes:
+  MuseDiveLocal:
+    build:
+      targets:
+        MuseDiveLocal: all

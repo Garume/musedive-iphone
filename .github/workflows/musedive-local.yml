@@ -1,6 +1,8 @@
 name: MuseDive Local
 on:
   workflow_dispatch:
+  pull_request:
+    paths: ["OnDevice/**", "Sources/**", ".github/workflows/musedive-local.yml"]
   push:
     branches: [main]
     paths:
@@ -27,12 +29,34 @@ jobs:
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           xcodebuild -version
+      - uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: |
+            .build/loopback/cargo
+            OnDevice/Native/target
+            ~/.cargo/registry
+          key: native-${{ runner.os }}-${{ runner.arch }}-1.95-${{ hashFiles('OnDevice/Native/Cargo.lock', 'OnDevice/Native/*.patch', 'OnDevice/Loopback/src/**') }}
+          restore-keys: |
+            native-${{ runner.os }}-${{ runner.arch }}-1.95-
       - run: bash OnDevice/test.sh
-      - name: Test WireGuard connection
+      - name: Test native lifecycle and WireGuard
         run: |
           rustup toolchain install 1.95.0 --profile minimal
-          cargo +1.95.0 test --locked --manifest-path OnDevice/Native/Cargo.toml -p musedive-loopback
+          cargo +1.95.0 test --locked --manifest-path OnDevice/Native/Cargo.toml -p musedive-loopback -p device-hub-ffi
+      - name: Check public Apple signing HTTPS endpoint
+        continue-on-error: true
+        run: |
+          cargo +1.95.0 test --locked --manifest-path OnDevice/Native/Cargo.toml -p device-hub-ffi apple_signing_https_probe -- --ignored --nocapture
       - run: bash OnDevice/build.sh check
+      - uses: actions/cache/save@v4
+        if: always() && steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            .build/loopback/cargo
+            OnDevice/Native/target
+            ~/.cargo/registry
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - name: Package unsigned device build
         run: |
           mkdir -p build/Payload
