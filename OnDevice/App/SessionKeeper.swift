@@ -14,7 +14,7 @@ import UIKit
     var onInterrupted: (() -> Void)?
 
     init() {
-        watches.append(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).sink { [weak self] note in
+        watches.append(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: RunLoop.main).sink { [weak self] note in
             guard let self, let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             if type == .began {
@@ -27,7 +27,7 @@ import UIKit
                 if self.wanted { self.start() }
             }
         })
-        watches.append(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification).sink { [weak self] _ in
+        watches.append(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification).receive(on: RunLoop.main).sink { [weak self] _ in
             guard let self, self.wanted else { return }
             self.player = nil; self.running = false; self.start()
         })

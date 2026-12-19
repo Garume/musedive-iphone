@@ -7,7 +7,9 @@ import UIKit
 
 @MainActor final class LocalLoopback: ObservableObject {
     enum Mode: String, CaseIterable { case wireGuard = "WireGuard", legacy = "LocalDevVPN" }
-    @Published var mode: Mode = .wireGuard
+    @Published var mode: Mode = Mode(rawValue: UserDefaults.standard.string(forKey: "local.loopback") ?? "") ?? .wireGuard {
+        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "local.loopback") }
+    }
     @Published private(set) var checking = false
     @Published private(set) var message = ""
     @Published private(set) var configurationURL: URL?

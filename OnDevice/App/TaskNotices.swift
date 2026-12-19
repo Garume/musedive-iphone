@@ -45,12 +45,12 @@ import UserNotifications
         center.removeDeliveredNotifications(withIdentifiers: ["local.approval"])
     }
 
-    func status(_ text: String, running: Bool) {
+    func status(_ text: String, running: Bool, nextTask: Bool = true) {
         let id = UUID(); statusID = id
         let content = UNMutableNotificationContent()
         content.title = running ? "MuseDive が操作しています" : "MuseDive の結果"
         content.body = String(text.prefix(300))
-        content.categoryIdentifier = running ? "running" : "finished"
+        content.categoryIdentifier = running ? "running" : nextTask ? "finished" : ""
         content.userInfo = ["status": id.uuidString]
         if !running { content.sound = .default }
         center.add(UNNotificationRequest(identifier: "local.task", content: content, trigger: nil))

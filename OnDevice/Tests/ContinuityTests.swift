@@ -64,6 +64,7 @@ import CoreGraphics
         }
         let first = try await run([.open("メモ"), .tapLabel("新規メモ"), .type("テスト\n牛乳\n卵"), .finish("メモを作成")])
         check(first == "メモを作成" && phone.note == "テスト\n牛乳\n卵", "agent → controller → events creates a multiline Japanese note")
+        phone.clipboard = false
         let second = try await run([.open("電卓"), .tapLabel("1"), .tapLabel("2"), .tapLabel("×"), .tapLabel("3"), .tapLabel("="), .finish("36")])
         check(second == "36" && phone.calculator == "12×3=", "a second task operates on the same transport")
         check(phone.context?.generation == transport && phone.reviews == 0, "routine tasks need no reconnect or per-action review")
@@ -80,6 +81,17 @@ import CoreGraphics
             invoke: { await LocalController(uncertain).invoke($0, $1) })
         check(interrupted == nil && decisions == 1, "uncertain delivery stops the agent without a retry")
         check(uncertain.events.filter { if case .input(.character) = $0 { return true }; return false }.count == 1, "partially sent text is not replayed")
+        var progress = 0
+        let repeated = try await DirectAgent.run(goal: "three identical digits", size: phone.size,
+            capture: { Data([UInt8(progress)]) },
+            decide: { _, _, _ in progress < 3 ? .tap(0.5, 0.5) : .finish("111") },
+            unchanged: { _ in true }, invoke: { _, _ in progress += 1; return ["ok": true] })
+        check(progress == 3 && repeated == "111", "repeated taps are allowed when each one changes the screen")
+        var observed = 0, delivered = 0
+        let refreshed = try await DirectAgent.run(goal: "wait for changed screen", size: phone.size,
+            capture: { Data([1]) }, decide: { _, _, _ in observed += 1; return delivered > 0 ? .finish("ok") : .home },
+            unchanged: { _ in observed > 1 }, invoke: { _, _ in delivered += 1; return ["ok": true] })
+        check(refreshed == "ok" && delivered == 1 && observed == 3, "screen change triggers a new decision without replaying input")
         return checks
     }
 }
@@ -88,14 +100,14 @@ import CoreGraphics
 @MainActor private final class WorkflowPhone: LocalHost {
     var context: LocalContext? = LocalContext(grant: UUID(), generation: UUID(), pixelsWide: 1170, pixelsHigh: 2532)
     let size = LocalInput(width: 390, height: 844)
-    let clipboard = true
+    var clipboard = true
     var screen = "home", query = "", note = "", calculator = ""
     var events = [LocalEvent]()
     var reviews = 0, rejectConfirmation = false
     var labels: [LocalLabel] {
         let values: [String]
         switch screen {
-        case "search": values = query.isEmpty ? ["検索"] : [query]
+        case "search": values = query.isEmpty ? ["検索"] : [query == "Notes" ? "メモ" : query == "Calculator" ? "電卓" : query]
         case "notes": values = ["新規メモ"]
         case "edit": values = [note.isEmpty ? "本文" : note]
         case "calculator": values = ["1", "2", "×", "3", "="]

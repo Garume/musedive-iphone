@@ -44,6 +44,8 @@ final class TaskCoordinator: ObservableObject, LocalHost {
     private var directTask: Task<Void, Never>?
     private var preparing: UUID?
     private var runKey = ""
+    private var museCalls = 0
+    private var lastMuseCall = Date.distantPast
     private var setupWatch: AnyCancellable?
     @Published private(set) var provider: Provider = .openAI
     @Published var model = Provider.openAI.preset
@@ -119,7 +121,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         }
         notices.onStop = { [weak self] in self?.finishTask("通知から依頼を停止しました。") }
         notices.onNextTask = { [weak self] text in
-            guard let self, !self.busy, self.setup.standby, self.keeper.running,
+            guard let self, self.provider != .muse, !self.busy, self.setup.standby, self.keeper.running,
                   UIApplication.shared.isProtectedDataAvailable else { return }
             self.goal = String(text.prefix(4000))
             Task { await self.start() }
@@ -132,6 +134,8 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         setupWatch = setup.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         muse.onInvoke = { [weak self] command, params in
             guard let self, self.provider == .muse else { return ["ok": false, "error": "Muse inactive"] }
+            self.museCalls += 1
+            defer { self.museCalls -= 1; self.lastMuseCall = Date() }
             return await self.controller.invoke(command, params)
         }
         watch = muse.$connected.removeDuplicates().dropFirst().sink { [weak self] connected in
@@ -155,14 +159,21 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         guard setup.standby, UIApplication.shared.isProtectedDataAvailable, !listening else { return }
         keeper.start()
         setup.allowRecovery(UIApplication.shared.applicationState != .background || keeper.running)
+        if UIApplication.shared.applicationState == .active,
+           state == .needsAction(.unlockPhone) || state == .needsAction(.portraitRequired) {
+            setup.connect()
+        }
     }
 
     func receiveShortcut(_ request: String) {
         guard !busy else { message = "実行中の依頼を終えてから、新しい依頼を開始してください。"; return }
         goal = String(request.prefix(4000)); shortcutRevision += 1
+        guard provider != .muse else { message = "Muse は録音ボタン、または接続済みの Muse から依頼してください。文字のショートカットは GPT・Claude で使えます。"; return }
         restoreStandby()
         Task {
             await chatGPT.restoreModelsIfNeeded()
+            let modelDeadline = ContinuousClock.now + .seconds(20)
+            while chatGPT.working, ContinuousClock.now < modelDeadline { try? await Task.sleep(for: .milliseconds(100)) }
             guard canStart, !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             let deadline = ContinuousClock.now + .seconds(10)
             while UIApplication.shared.applicationState != .active, ContinuousClock.now < deadline {
@@ -213,6 +224,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         message = "接続を準備しています"
         do {
             await notices.requestPermission()
+            guard preparing == preparation else { return }
             try await setup.ensureReady()
             guard preparing == preparation else { return }
             if provider == .muse, !muse.connected {
@@ -271,7 +283,13 @@ final class TaskCoordinator: ObservableObject, LocalHost {
                 switch result {
                 case .failed(let reason): self.finishTask(reason)
                 case .noReply: self.finishTask("Muse から返信がありませんでした")
-                case .replied: break
+                case .replied:
+                    while self.grant == id, self.museCalls > 0 || Date().timeIntervalSince(self.lastMuseCall) < 2.5 {
+                        do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                    }
+                    if self.grant == id {
+                        self.finishTask(self.message, result: self.completedActions > 0 ? .partial : .completed)
+                    }
                 }
             }
         }, ended: { [weak self] reason in self?.finishTask(reason, result: .interrupted) })
@@ -462,7 +480,7 @@ final class TaskCoordinator: ObservableObject, LocalHost {
         let wasBusy = busy
         endGrant(reason, result: result)
         listening = false; recorder.stop(); clearNote()
-        if wasBusy { notices.status(reason, running: false) }
+        if wasBusy { notices.status(reason, running: false, nextTask: provider != .muse) }
         // End only the input grant. Transport, pairing and standby belong to the session.
         if setup.standby { setup.allowRecovery(UIApplication.shared.isProtectedDataAvailable) }
     }

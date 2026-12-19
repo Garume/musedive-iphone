@@ -113,7 +113,7 @@ enum LocalEvent: Equatable {
         case .swipe(let action): try await deliver(action)
         case .home: try await send(.home)
         case .back: try await back()
-        case .open(let name): try await open([name])
+        case .open(let name): try await open(LocalAppNames.variants(name))
         case .key(let key): try await send(key)
         case .type(let text, let position):
             if let position { try await deliver(target(position)) }
@@ -123,7 +123,7 @@ enum LocalEvent: Equatable {
                 try check()
                 switch step {
                 case .home: try await send(.home)
-                case .open(let names): try await open(names)
+                case .open(let names): try await open(names.flatMap(LocalAppNames.variants))
                 case .tap(let labels): try await deliver(labelTarget(labels, exact: true))
                 case .see(let labels): _ = try await labelTarget(labels, exact: true)
                 case .back: try await back()
@@ -264,14 +264,27 @@ enum LocalEvent: Equatable {
 
     func open(_ names: [String]) async throws {
         guard let name = names.first, !LocalInput.fold(name).isEmpty else { throw LocalFailure("Missing app name") }
-        let query = try LocalInput.text(PlanText.searchQuery(for: names) ?? name, clipboard: host.clipboard)
+        let searchName = host.clipboard ? name : (names.first { $0.allSatisfy(\.isASCII) } ?? name)
+        let query = try LocalInput.text(PlanText.searchQuery(for: [searchName]) ?? searchName, clipboard: host.clipboard)
         try await send(.home)
         try await settle()
         try await send(.search)
         try await settle()
         try await type(query)
         try await settle()
-        try await deliver(labelTarget(names, exact: true))
+        let until = ContinuousClock.now + .seconds(4)
+        while true {
+            try check()
+            let (labels, _) = try await host.read(after: nil, image: false, ocr: true, for: token)
+            let hits = labels.filter { label in names.map(LocalInput.fold).contains(LocalInput.fold(label.text)) }
+            if hits.count > 1 { throw UserHandoff("同じ名前のアプリが複数あります。対象アプリを開いてから依頼してください。") }
+            if let hit = hits.first {
+                try await deliver(.tap(x: hit.rect.midX, y: hit.rect.midY))
+                return
+            }
+            guard ContinuousClock.now < until else { throw UserHandoff("アプリを検索しましたが、名前を確認できませんでした。対象アプリを開いてから依頼してください。") }
+            try await Task.sleep(for: .milliseconds(200))
+        }
     }
 
     func back() async throws {

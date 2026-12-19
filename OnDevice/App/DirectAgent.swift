@@ -246,6 +246,8 @@ enum DirectAction: Equatable {
         var history = [String]()
         var priorActions = [DirectAction]()
         var staleDecisions = 0
+        var priorInputImage: Data?
+        var unchangedRepeats = 0
         for _ in 0..<limit {
             try Task.checkCancellation()
             let image = try await capture()
@@ -282,7 +284,8 @@ enum DirectAction: Equatable {
             }
             staleDecisions = 0
             try Task.checkCancellation()
-            guard priorActions.suffix(2) != [action, action] else {
+            unchangedRepeats = priorActions.last == action && priorInputImage == image ? unchangedRepeats + 1 : 0
+            guard unchangedRepeats < 2 else {
                 throw LocalFailure("同じ操作が続いたため停止しました")
             }
             let response: [String:Any]
@@ -293,7 +296,7 @@ enum DirectAction: Equatable {
             case .key(let key): response = await send("phone.key", ["key":key])
             case .swipe(let d): response = await send("phone.swipe", ["direction":d])
             case .type(let s):
-                guard priorActions.last != action else { throw LocalFailure("文字入力の重複を避けるため停止しました") }
+                guard priorActions.last != action || priorInputImage != image else { throw LocalFailure("文字入力の重複を避けるため停止しました") }
                 response = await send("phone.type", ["text":s])
             case .home: response = await send("phone.home", [:])
             case .back: response = await send("phone.back", [:])
@@ -305,6 +308,7 @@ enum DirectAction: Equatable {
                 throw LocalFailure(reason)
             }
             priorActions.append(action)
+            priorInputImage = image
             let payload = response["payload"] as? [String: Any] ?? [:]
             let texts = (payload["texts"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
             history.append(action.summary + " → " + String(texts.joined(separator: " | ").prefix(1500)))

@@ -96,11 +96,11 @@ import Vision
             }
             var jpeg: Data?
             if image {
-                let scale = min(1, 768.0 / Double(max(cg.width, cg.height)))
+                let scale = min(1, 1280.0 / Double(max(cg.width, cg.height)))
                 let bounds = CGRect(x: 0, y: 0, width: Double(cg.width) * scale, height: Double(cg.height) * scale)
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1
-                jpeg = UIGraphicsImageRenderer(bounds: bounds, format: format).jpegData(withCompressionQuality: 0.62) { _ in
+                jpeg = UIGraphicsImageRenderer(bounds: bounds, format: format).jpegData(withCompressionQuality: 0.72) { _ in
                     UIImage(cgImage: cg).draw(in: bounds)
                 }
             }
